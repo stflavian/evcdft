@@ -17,6 +17,7 @@ include("Basis/plane_wave.jl")
 
 # Include potential modules
 include("Potential/xc_functionals.jl")
+include("Potential/gga_pbe.jl")
 include("Potential/pseudopotentials.jl")
 include("Potential/ewald.jl")
 
@@ -49,7 +50,8 @@ using .PlaneWave: PlaneWaveBasis
     - system: DFTSystem for uniform electron gas
 """
 function create_uniform_electron_gas(a::Float64, n_electrons::Int, 
-                                     cutoff::Float64, fft_size::Tuple{Int, Int, Int})
+                                     cutoff::Float64, fft_size::Tuple{Int, Int, Int};
+                                     xc_functional::String="LDA-PZ")
     # Create lattice
     lattice = SimpleCubic(a)
     
@@ -57,7 +59,7 @@ function create_uniform_electron_gas(a::Float64, n_electrons::Int,
     basis = PlaneWaveBasis(lattice, cutoff, fft_size)
     
     # Create DFT system
-    system = DFTSystem(lattice, basis, n_electrons)
+    system = DFTSystem(lattice, basis, n_electrons; xc_functional=xc_functional)
     
     return system
 end
@@ -170,6 +172,7 @@ using .Types
 using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem, AtomicSpecies, Atom, AtomicSystem, Wavefunction, KohnShamStates
 using .PlaneWave
 using .XCFunctionals
+using .PBE
 using .Pseudopotentials
 using .Ewald
 using .KohnSham
@@ -218,6 +221,8 @@ export compute_occupations, find_fermi_energy, compute_density_from_orbitals
 export GTHPseudopotential, load_gth, gth_vloc_G
 export build_external_potential!, nonlocal_matrix, valence_electron_count
 export ewald_energy, psp_energy_correction, ion_ion_energy, default_ewald_eta
+export pw92_correlation_energy, compute_pbe_energy, compute_pbe_potential,
+       compute_pbe_xc
 export create_uniform_electron_gas, jellium_energy_per_electron, jellium_total_energy
 
 # Export IO functions

@@ -425,6 +425,7 @@ end
     - states: Kohn-Sham states (nothing for jellium)
     - temperature: Temperature for smearing (Hartree)
     - smearing_type: Type of smearing ("none", "gaussian", "fermi-dirac")
+    - xc_functional: Exchange-correlation functional ("LDA-PZ" or "PBE")
 """
 struct DFTSystem <: AbstractSystem
     lattice::Lattice
@@ -438,20 +439,23 @@ struct DFTSystem <: AbstractSystem
     states::Union{Nothing, KohnShamStates}
     temperature::Float64
     smearing_type::String
+    xc_functional::String
     
-    function DFTSystem(lattice::Lattice, basis::AbstractBasis, electrons::Int)
+    function DFTSystem(lattice::Lattice, basis::AbstractBasis, electrons::Int;
+                      xc_functional::String="LDA-PZ")
         grid_size = basis.fft_size
         density = ElectronDensity(grid_size)
         density_recip = ElectronDensityReciprocal(grid_size)
         potential = KohnShamPotential(grid_size)
         energies = EnergyComponents()
         new(lattice, basis, electrons, density, density_recip, potential, energies,
-            nothing, nothing, 0.0, "none")
+            nothing, nothing, 0.0, "none", xc_functional)
     end
     
     function DFTSystem(lattice::Lattice, basis::AbstractBasis, atomic_system::AtomicSystem;
                       n_bands::Int=atomic_system.n_valence_electrons ÷ 2 + 5,
-                      temperature::Float64=0.0, smearing_type::String="none")
+                      temperature::Float64=0.0, smearing_type::String="none",
+                      xc_functional::String="LDA-PZ")
         electrons = atomic_system.n_valence_electrons
         grid_size = basis.fft_size
         density = ElectronDensity(grid_size)
@@ -460,7 +464,7 @@ struct DFTSystem <: AbstractSystem
         energies = EnergyComponents()
         states = KohnShamStates(n_bands)
         new(lattice, basis, electrons, density, density_recip, potential, energies,
-            atomic_system, states, temperature, smearing_type)
+            atomic_system, states, temperature, smearing_type, xc_functional)
     end
 end
 

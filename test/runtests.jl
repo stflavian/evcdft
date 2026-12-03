@@ -32,4 +32,5 @@ using EVC_DFT.Units
     include("test_kohn_sham.jl")
     include("test_pseudopotentials.jl")
     include("test_ewald.jl")
+    include("test_pbe.jl")
 end

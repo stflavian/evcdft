@@ -1,0 +1,39 @@
+# EVC_DFT Input File - Atomic System (H atom, PBE)
+# Demonstrates GGA-PBE calculations with GTH-PBE pseudopotentials
+
+Geometry = {
+    TypeNames = { "H" }
+    
+    TypesAndCoordinates [Bohr] = {
+        1  4.0  4.0  4.0
+    }
+    
+    LatticeVectors [Bohr] = {
+        8.0  0.0  0.0
+        0.0  8.0  0.0
+        0.0  0.0  8.0
+    }
+    
+    Periodic = Yes
+}
+
+Hamiltonian = DFT {
+    XCFunctional = "PBE"
+}
+
+Options = {
+    EnergyCutoff [Ha] = 10.0
+    FFTGrid = (16, 16, 16)
+    
+    SCF {
+        MaxIter = 40
+        EnergyTolerance = 1e-8
+        DensityTolerance = 1e-8
+        Mixing = "Linear"
+        MixingParameter = 0.3
+    }
+}
+
+Driver = {
+    CalculationType = "Atomic"
+}

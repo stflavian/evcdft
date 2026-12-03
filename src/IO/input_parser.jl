@@ -495,6 +495,7 @@ end
     - DFTSystem object
 """
 function build_system(config::InputConfig)::DFTSystem
+    xc_functional = get(config.hamiltonian, "XCFunctional", "LDA-PZ")
     # For jellium (uniform electron gas)
     if haskey(config.geometry, "ElectronGas")
         lattice = build_lattice(config)
@@ -502,7 +503,8 @@ function build_system(config::InputConfig)::DFTSystem
         cutoff = config.options["EnergyCutoff"]
         fft_size = config.options["FFTGrid"]
         
-        return create_uniform_electron_gas(lattice.a1[1], n_electrons, cutoff, fft_size)
+        return create_uniform_electron_gas(lattice.a1[1], n_electrons, cutoff,
+                                           fft_size; xc_functional=xc_functional)
     # For atomic systems
     elseif haskey(config.geometry, "TypeNames") && haskey(config.geometry, "TypesAndCoordinates")
         atomic_system = build_atomic_system(config)
@@ -514,7 +516,8 @@ function build_system(config::InputConfig)::DFTSystem
         basis = PlaneWaveBasis(lattice, cutoff, fft_size)
         
         # Create DFT system with atomic system
-        return DFTSystem(lattice, basis, atomic_system)
+        return DFTSystem(lattice, basis, atomic_system;
+                        xc_functional=xc_functional)
     else
         error("Geometry must contain ElectronGas or (TypeNames and TypesAndCoordinates)")
     end

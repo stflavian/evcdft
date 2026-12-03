@@ -13,8 +13,8 @@
 > run. BEWARE!
 
 A modular, extensible DFT calculator implemented in Julia, following the input
-conventions of DFTB+. It currently performs self-consistent plane-wave LDA
-calculations for two classes of systems:
+conventions of DFTB+. It currently performs self-consistent plane-wave LDA and
+GGA (PBE) calculations for two classes of systems:
 
 - **Uniform electron gas (jellium)** with a uniform compensating background
 - **Periodic atomic systems** at the Gamma point, using GTH/HGH separable
@@ -36,6 +36,10 @@ calculations for two classes of systems:
   nonlocal Hamiltonian matrix, valence electron counting
 - **LDA exchange-correlation**: Perdew-Zunger 81 (exchange and correlation,
   potentials and energies)
+- **GGA exchange-correlation (PBE)**: PBE exchange and correlation with the
+  Perdew-Wang 92 uniform-gas baseline (libxc-compatible), gradients and the
+  functional-derivative potential computed on the FFT grid; selects the
+  GTH-PBE parameter sets automatically
 - **SCF loop**: density mixing, energy/density convergence criteria,
   energy decomposition printing
 - **Validated physics**: local pseudopotential and projector forms match the
@@ -45,8 +49,6 @@ calculations for two classes of systems:
 
 ### Planned
 - Monkhorst-Pack k-point sampling (atomic systems are currently Gamma-only)
-- GGA functionals (PBE; the GTH-PBE parameter sets are already bundled)
-- Ion-ion (Ewald) contribution to the total energy
 - Forces and stress tensor
 - Spin polarization, hybrid functionals, GPU/MPI parallelization
 
@@ -193,7 +195,7 @@ input files.
 | `Geometry.TypeNames` | Element symbols for atomic systems | ✅ Yes (atomic) |
 | `Geometry.TypesAndCoordinates` | Species index and positions per atom | ✅ Yes (atomic) |
 | `Geometry.Periodic` | Periodic boundary conditions | ❌ No (default: Yes) |
-| `Hamiltonian = DFT` | Exchange-correlation functional | ✅ Yes |
+| `Hamiltonian = DFT` | Exchange-correlation functional (`"LDA-PZ"` or `"PBE"`) | ✅ Yes |
 | `Options` | Calculation parameters | ❌ No (defaults are used) |
 | `Options.EnergyCutoff` | Plane wave cutoff (Hartree) | ❌ No (default: 10.0) |
 | `Options.FFTGrid` | FFT grid size (tuple) | ❌ No (default: (16,16,16)) |
@@ -216,6 +218,7 @@ input files.
 - `examples/minimal.hsd` - Minimal input with defaults
 - `examples/jellium_angstrom.hsd` - Example with Angstrom units
 - `examples/atomic_gaas.hsd` - GaAs zincblende with GTH pseudopotentials
+- `examples/atomic_h_pbe.hsd` - H atom GGA-PBE calculation
 - `examples/jellium_example.jl` - Programmatic jellium usage
 
 ## Project Structure
@@ -233,6 +236,7 @@ evc_dft/
 │   │   └── plane_wave.jl     # Plane wave basis, FFTs, Hartree potential
 │   ├── Potential/
 │   │   ├── xc_functionals.jl # LDA (Perdew-Zunger) XC functionals
+│   │   ├── gga_pbe.jl      # GGA (PBE) XC functional
 │   │   ├── pseudopotentials.jl # GTH/HGH pseudopotentials
 │   │   └── gth_pseudopotentials.dat # CP2K GTH parameter subset (H-Kr)
 │   ├── SCF/
@@ -251,7 +255,8 @@ evc_dft/
 │   ├── test_phase1.jl        # Jellium SCF against analytic results
 │   ├── test_phase2a.jl       # Atomic system construction and utilities
 │   ├── test_kohn_sham.jl     # Kohn-Sham solver
-│   └── test_pseudopotentials.jl # GTH pseudopotentials and atomic SCF
+│   ├── test_pseudopotentials.jl # GTH pseudopotentials and atomic SCF
+│   └── test_pbe.jl         # PBE functional and PBE end-to-end runs
 └── examples/
     ├── jellium.hsd            # Jellium example
     ├── minimal.hsd            # Minimal example
@@ -336,7 +341,17 @@ lda_correlation_energy(density)
 
 # LDA exchange-correlation potential
 lda_xc_potential(density)
+
+# PBE (uniform-gas baseline: Perdew-Wang 92 correlation)
+pw92_correlation_energy(density)
+
+# PBE energy and potential on the FFT grid of a system
+compute_pbe_xc(density, basis)
 ```
+
+The functional is selected through the system (`DFTSystem(...;
+xc_functional="PBE")` or `XCFunctional = "PBE"` in the input file);
+PBE calculations automatically use the GTH-PBE parameter sets.
 
 ## Testing
 
@@ -366,8 +381,8 @@ Continuous integration runs the suite on Julia 1.10 and 1.11
 - **Dense diagonalization**: the Kohn-Sham Hamiltonian is built and
   diagonalized densely, limiting practical basis sizes to a few thousand
   G-vectors
-- **LDA only**: GGA (PBE) functionals are planned; GTH-PBE parameters are
-  already bundled for when PBE arrives
+- **Spin-unpolarized, unpolarized-baseline PBE**: no spin polarization;
+  meta-GGA and hybrid functionals are not available
 
 ## Contributing
 
