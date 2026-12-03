@@ -18,6 +18,7 @@ include("Basis/plane_wave.jl")
 # Include potential modules
 include("Potential/xc_functionals.jl")
 include("Potential/pseudopotentials.jl")
+include("Potential/ewald.jl")
 
 # Include SCF modules
 include("SCF/kohn_sham.jl")
@@ -170,6 +171,7 @@ using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, Ele
 using .PlaneWave
 using .XCFunctionals
 using .Pseudopotentials
+using .Ewald
 using .KohnSham
 using .SelfConsistent
 using .HSDParser
@@ -215,6 +217,7 @@ export build_g_index_map, apply_hamiltonian, build_hamiltonian, solve_kohn_sham
 export compute_occupations, find_fermi_energy, compute_density_from_orbitals
 export GTHPseudopotential, load_gth, gth_vloc_G
 export build_external_potential!, nonlocal_matrix, valence_electron_count
+export ewald_energy, psp_energy_correction, ion_ion_energy, default_ewald_eta
 export create_uniform_electron_gas, jellium_energy_per_electron, jellium_total_energy
 
 # Export IO functions

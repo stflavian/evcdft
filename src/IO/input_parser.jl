@@ -656,6 +656,7 @@ function print_summary(result::DFTSystem, config::InputConfig)
     
     println("Total Energy:                   ", lpad(string(round(total_ha; digits=10)), 18), " H  ", lpad(string(round(total_ev; digits=6)), 18), " eV")
     println("Hartree Energy:                ", lpad(string(round(result.energies.hartree; digits=10)), 18), " H")
+    println("Ion-Ion (Ewald) Energy:        ", lpad(string(round(result.energies.ion_ion; digits=10)), 18), " H")
     println("Exchange Energy:               ", lpad(string(round(result.energies.exchange; digits=10)), 18), " H")
     println("Correlation Energy:            ", lpad(string(round(result.energies.correlation; digits=10)), 18), " H")
     
