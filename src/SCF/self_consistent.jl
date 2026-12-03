@@ -12,6 +12,8 @@ using ..Types: DFTSystem, Lattice, PlaneWaveBasis, ElectronDensity,
                 ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters
 using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forward, fft_backward
 using ..XCFunctionals: compute_lda_xc
+using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
+                           valence_electron_count
 using ..KohnSham: solve_kohn_sham, store_states!
 
 # Export the main functions
@@ -230,6 +232,16 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
         error("SCF requires a plane wave basis")
     end
     
+    # Ionic (pseudopotential) external potential and electron count.
+    # For jellium the external potential stays zero.
+    v_nl = nothing
+    n_electrons = system.electrons
+    if system.atomic_system !== nothing
+        build_external_potential!(system)
+        v_nl = nonlocal_matrix(system)
+        n_electrons = valence_electron_count(system)
+    end
+    
     # Compute Hartree potential from the current density
     hartree_potential = compute_hartree_potential(system.density, system.basis)
     system.potential.hartree .= hartree_potential
@@ -245,7 +257,8 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
             system.potential.external
     
     # Solve the Kohn-Sham eigenproblem
-    solution = solve_kohn_sham(system, v_eff)
+    solution = solve_kohn_sham(system, v_eff, v_nl;
+                               n_electrons=n_electrons)
     
     # Store the Kohn-Sham states for atomic systems
     if system.states !== nothing
@@ -259,7 +272,7 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     system.energies.correlation = 0.0
     n_grid = length(system.density.data)
     system.energies.external = sum(system.density.data .* system.potential.external) *
-                                (volume / n_grid)
+                                (volume / n_grid) + solution.nonlocal_energy
     
     # Total energy
     system.energies.total = system.energies.kinetic + system.energies.hartree +

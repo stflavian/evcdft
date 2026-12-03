@@ -98,7 +98,8 @@ end
     Column j is obtained by applying the Hamiltonian to the j-th unit
     vector. Practical for basis sets of up to a few thousand G-vectors.
 """
-function build_hamiltonian(basis::PlaneWaveBasis, v_eff::Array{Float64, 3})
+function build_hamiltonian(basis::PlaneWaveBasis, v_eff::Array{Float64, 3},
+                           v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing)
     gmap = build_g_index_map(basis)
     n = basis.n_g
     H = zeros(ComplexF64, n, n)
@@ -107,6 +108,9 @@ function build_hamiltonian(basis::PlaneWaveBasis, v_eff::Array{Float64, 3})
         e[j] = 1.0
         H[:, j] .= apply_hamiltonian(e, basis, v_eff, gmap)
         e[j] = 0.0
+    end
+    if v_nl !== nothing
+        H .+= v_nl
     end
     return Hermitian((H + H') ./ 2)
 end
@@ -237,25 +241,35 @@ end
     - kinetic_energy: Sum of occupied band kinetic energies (Hartree)
     - density: Reconstructed electron density (Bohr^-3)
 """
-function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3})
+function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
+                           v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing;
+                           n_electrons::Int=system.electrons)
     basis = system.basis
     if !(basis isa PlaneWaveBasis)
         error("Kohn-Sham solver requires a plane wave basis")
     end
-    if system.electrons < 0
+    if n_electrons < 0
         error("System has a negative electron count")
     end
 
     gmap = build_g_index_map(basis)
-    H = build_hamiltonian(basis, v_eff)
+    H = build_hamiltonian(basis, v_eff, v_nl)
     eigenvalues, coefficients = eigen(H)
 
-    occupations, fermi = compute_occupations(eigenvalues, system.electrons,
+    occupations, fermi = compute_occupations(eigenvalues, n_electrons,
                                              system.temperature)
 
     density = compute_density_from_orbitals(basis, coefficients,
                                               occupations, gmap)
     ekin = kinetic_energy_sum(basis, coefficients, occupations)
+
+    enl = 0.0
+    if v_nl !== nothing
+        hpsi = v_nl * coefficients
+        for b in 1:size(coefficients, 2)
+            enl += occupations[b] * real(dot(coefficients[:, b], hpsi[:, b]))
+        end
+    end
 
     n_bands = size(coefficients, 2)
     ngrid = prod(basis.fft_size)
@@ -275,6 +289,7 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3})
             occupations = occupations,
             fermi_energy = fermi,
             kinetic_energy = ekin,
+            nonlocal_energy = enl,
             density = density)
 end
 

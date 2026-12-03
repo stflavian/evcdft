@@ -188,8 +188,11 @@ function compute_hartree_potential(density::ElectronDensity, basis::PlaneWaveBas
         end
     end
     
-    # Backward FFT to get potential in real space
-    potential_real = fft_backward(potential_recip)
+    # Backward FFT to get potential in real space. The stored reciprocal
+    # values are Omega * V(G) (the density FFT is unnormalized), so
+    # V(r) = (1/Omega) * sum_G V(G) exp(iG.r) = ifft(...)/Omega
+    volume = basis.lattice.volume
+    potential_real = fft_backward(potential_recip) ./ volume
     
     return potential_real
 end
