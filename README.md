@@ -12,34 +12,43 @@
 > only evaluated using the tests written by Vibe Code, and thus might not be safe to 
 > run. BEWARE!
 
-A modular, extensible DFT calculator implemented in Julia. Currently supports **uniform electron gas (jellium) calculations** with plane wave basis sets and LDA exchange-correlation functionals.
+A modular, extensible DFT calculator implemented in Julia, following the input
+conventions of DFTB+. It currently performs self-consistent plane-wave LDA
+calculations for two classes of systems:
+
+- **Uniform electron gas (jellium)** with a uniform compensating background
+- **Periodic atomic systems** at the Gamma point, using GTH/HGH separable
+  dual-space Gaussian pseudopotentials (parameters bundled from the CP2K
+  database, PADE and PBE sets, H through Kr)
 
 ## Features
 
-### Phase 1 (Completed) ✅
-- **Uniform Electron Gas (Jellium)**: Full support for jellium model calculations
-- **Plane Wave Basis**: FFT-based operations with energy cutoff
-- **LDA Functionals**: Perdew-Zunger exchange-correlation
-- **SCF Loop**: Self-consistent field with density mixing
-- **DFTB+ Input Format**: Compatible with DFTB+ HSD file format
+### Implemented
+- **DFTB+ HSD input format**: full parser for the subset of blocks used by
+  EVC_DFT (`Geometry`, `Hamiltonian`, `Options`, `Driver`), including units,
+  typed arrays, matrix blocks, and `Key = ModifierKeyword { }` forms
+- **Plane wave basis**: FFT-based operations with an energy cutoff and
+  FFT-frequency-convention G-vectors
+- **Kohn-Sham solver**: dense Hamiltonian diagonalization at Gamma, fixed
+  filling or Fermi-Dirac smearing, density reconstruction from orbitals
+- **GTH/HGH pseudopotentials**: local part in reciprocal space, separable
+  Kleinman-Bylander projectors (l = 0, 1, 2) with real cartesian harmonics,
+  nonlocal Hamiltonian matrix, valence electron counting
+- **LDA exchange-correlation**: Perdew-Zunger 81 (exchange and correlation,
+  potentials and energies)
+- **SCF loop**: density mixing, energy/density convergence criteria,
+  energy decomposition printing
+- **Validated physics**: local pseudopotential and projector forms match the
+  DFTK reference values for Si GTH-LDA to machine precision; the jellium SCF
+  reproduces the exact analytic plane-wave solution; H, Si, and GaAs
+  calculations are covered by the test suite
 
-### Phase 2 (Planned)
-- Pseudopotential support (UPF format)
-- Atomic systems with periodic boundary conditions
-- Monkhorst-Pack k-point sampling
-- Local and non-local potential handling
-
-### Phase 3 (Planned)
-- GGA functionals (PBE, BLYP)
-- Spin-polarized calculations
-- Gaussian basis sets for molecules
+### Planned
+- Monkhorst-Pack k-point sampling (atomic systems are currently Gamma-only)
+- GGA functionals (PBE; the GTH-PBE parameter sets are already bundled)
+- Ion-ion (Ewald) contribution to the total energy
 - Forces and stress tensor
-
-### Phase 4 (Planned)
-- Hybrid functionals (PBE0, HSE)
-- Meta-GGA functionals
-- GPU acceleration (CUDA.jl)
-- MPI parallelization
+- Spin polarization, hybrid functionals, GPU/MPI parallelization
 
 ## Installation
 
@@ -72,22 +81,26 @@ julia --project -e 'using EVC_DFT; main()' --help
 ```julia
 using EVC_DFT
 
-# Create a uniform electron gas system
+# Jellium: cubic box, 2 electrons
 system = create_uniform_electron_gas(5.0, 2, 10.0, (16, 16, 16))
-
-# Set up SCF parameters
 params = SCFParameters(max_iter=50, energy_tolerance=1e-8)
-
-# Run self-consistent calculation
 result = self_consistent_field(system, params)
-
-# Print results
 println("Total energy: ", result.energies.total, " Hartree")
+
+# Atomic system: H atom in an 8 Bohr cubic box
+lattice = SimpleCubic(8.0)
+basis = PlaneWaveBasis(lattice, 10.0, (16, 16, 16))
+coords = zeros(Float64, 1, 4)
+coords[1, 1] = 1.0            # species index
+coords[1, 2:4] .= 4.0         # position in Bohr
+system = DFTSystem(lattice, basis, AtomicSystem(lattice, ["H"], coords))
+result = self_consistent_field(system, params)
+println("Lowest eigenvalue: ", result.states.eigenvalues[1], " Hartree")
 ```
 
 ### Using Input Files
 
-Create a file `jellium.hsd`:
+A jellium calculation, `jellium.hsd`:
 
 ```hsd
 Geometry = {
@@ -122,6 +135,44 @@ Driver = {
 }
 ```
 
+An atomic calculation (GaAs zincblende), `atomic_gaas.hsd`:
+
+```hsd
+Geometry = {
+    TypeNames = { "Ga" "As" }
+    TypesAndCoordinates [Angstrom] = {
+        1  0.0        0.0        0.0
+        2  1.356773   1.356773   1.356773
+    }
+    LatticeVectors [Angstrom] = {
+        2.713546  2.713546  0.0
+        0.0       2.713546  2.713546
+        2.713546  0.0       2.713546
+    }
+    Periodic = Yes
+}
+
+Hamiltonian = DFT {
+    XCFunctional = "LDA-PZ"
+}
+
+Options = {
+    EnergyCutoff [Ha] = 15.0
+    FFTGrid = (20, 20, 20)
+    SCF {
+        MaxIter = 50
+        EnergyTolerance = 1e-8
+        DensityTolerance = 1e-8
+        Mixing = "Linear"
+        MixingParameter = 0.5
+    }
+}
+
+Driver = {
+    CalculationType = "Atomic"
+}
+```
+
 Then run:
 ```bash
 julia --project -e 'using EVC_DFT; run_from_input("jellium.hsd")'
@@ -129,21 +180,25 @@ julia --project -e 'using EVC_DFT; run_from_input("jellium.hsd")'
 
 ## Input File Format
 
-EVC_DFT uses a **subset of the DFTB+ HSD format**. See `examples/` for working input files.
+EVC_DFT uses a **subset of the DFTB+ HSD format**. See `examples/` for working
+input files.
 
 ### Supported Blocks
 
 | Block | Description | Required |
 |-------|-------------|----------|
-| `Geometry` | Lattice and electron specification | ✅ Yes |
-| `Geometry.LatticeVectors` | Lattice vectors (3x3 matrix) | ✅ Yes |
-| `Geometry.ElectronGas` | Electron count for jellium | ✅ Yes |
-| `Hamiltonian` | Exchange-correlation functional | ✅ Yes |
-| `Options` | Calculation parameters | ✅ Yes |
+| `Geometry` | System specification | ✅ Yes |
+| `Geometry.LatticeVectors` | Lattice vectors (3x3 matrix) | ✅ Yes (atomic and periodic jellium) |
+| `Geometry.ElectronGas` | Electron count for jellium | ✅ Yes (jellium) |
+| `Geometry.TypeNames` | Element symbols for atomic systems | ✅ Yes (atomic) |
+| `Geometry.TypesAndCoordinates` | Species index and positions per atom | ✅ Yes (atomic) |
+| `Geometry.Periodic` | Periodic boundary conditions | ❌ No (default: Yes) |
+| `Hamiltonian = DFT` | Exchange-correlation functional | ✅ Yes |
+| `Options` | Calculation parameters | ❌ No (defaults are used) |
 | `Options.EnergyCutoff` | Plane wave cutoff (Hartree) | ❌ No (default: 10.0) |
 | `Options.FFTGrid` | FFT grid size (tuple) | ❌ No (default: (16,16,16)) |
 | `Options.SCF` | SCF convergence parameters | ❌ No |
-| `Driver` | Calculation type | ❌ No |
+| `Driver` | Calculation type (`"Jellium"` or `"Atomic"`) | ❌ No |
 
 ### Supported Units
 
@@ -160,6 +215,8 @@ EVC_DFT uses a **subset of the DFTB+ HSD format**. See `examples/` for working i
 - `examples/jellium.hsd` - Full jellium example with all options
 - `examples/minimal.hsd` - Minimal input with defaults
 - `examples/jellium_angstrom.hsd` - Example with Angstrom units
+- `examples/atomic_gaas.hsd` - GaAs zincblende with GTH pseudopotentials
+- `examples/jellium_example.jl` - Programmatic jellium usage
 
 ## Project Structure
 
@@ -171,25 +228,36 @@ evc_dft/
 │   ├── Core/
 │   │   ├── constants.jl      # Physical constants
 │   │   ├── units.jl          # Unit conversions
-│   │   └── types.jl          # Data structures
+│   │   └── types.jl          # Data structures (Lattice, DFTSystem, AtomicSystem, ...)
 │   ├── Basis/
-│   │   └── plane_wave.jl     # Plane wave basis
+│   │   └── plane_wave.jl     # Plane wave basis, FFTs, Hartree potential
 │   ├── Potential/
-│   │   └── xc_functionals.jl # XC functionals
+│   │   ├── xc_functionals.jl # LDA (Perdew-Zunger) XC functionals
+│   │   ├── pseudopotentials.jl # GTH/HGH pseudopotentials
+│   │   └── gth_pseudopotentials.dat # CP2K GTH parameter subset (H-Kr)
 │   ├── SCF/
+│   │   ├── kohn_sham.jl      # Kohn-Sham solver (Hamiltonian, occupations, density)
 │   │   └── self_consistent.jl # SCF loop
 │   ├── IO/
-│   │   ├── hsd_parser.jl     # HSD format parser
-│   │   └── input_parser.jl   # Input file parser
+│   │   ├── hsd_parser.jl    # DFTB+ HSD format parser
+│   │   └── input_parser.jl  # Input file to system construction
 │   ├── cli.jl                # Command-line interface
-│   └── evcdft.jl             # Main module
+│   └── EVC_DFT.jl            # Main module
 ├── test/
-│   ├── test_phase1.jl        # Phase 1 tests
-│   └── test_input.jl         # Input parser tests
+│   ├── runtests.jl           # Test runner
+│   ├── unit_tests.jl         # Constants, units, lattice, basis
+│   ├── integration_tests.jl  # End-to-end jellium calculations
+│   ├── test_input.jl         # HSD parser and input files
+│   ├── test_phase1.jl        # Jellium SCF against analytic results
+│   ├── test_phase2a.jl       # Atomic system construction and utilities
+│   ├── test_kohn_sham.jl     # Kohn-Sham solver
+│   └── test_pseudopotentials.jl # GTH pseudopotentials and atomic SCF
 └── examples/
     ├── jellium.hsd            # Jellium example
     ├── minimal.hsd            # Minimal example
-    └── jellium_angstrom.hsd   # Angstrom units example
+    ├── jellium_angstrom.hsd   # Angstrom units example
+    ├── atomic_gaas.hsd        # GaAs example
+    └── jellium_example.jl     # Programmatic example
 ```
 
 ## API Documentation
@@ -197,71 +265,84 @@ evc_dft/
 ### Core Types
 
 ```julia
-# Lattice representation
-struct Lattice
-    a1::Vector{Float64}
-    a2::Vector{Float64}
-    a3::Vector{Float64}
-    volume::Float64
-    b1::Vector{Float64}  # Reciprocal lattice
-    b2::Vector{Float64}
-    b3::Vector{Float64}
-end
+# Lattice representation (real and reciprocal vectors, volume)
+Lattice(a1, a2, a3)
+SimpleCubic(a)                 # Convenience constructors
+FCC(a)
 
-# DFT system
-struct DFTSystem
-    lattice::Lattice
-    basis::PlaneWaveBasis
-    electrons::Int
-    density::ElectronDensity
-    potential::KohnShamPotential
-    energies::EnergyComponents
-end
+# Atomic system (species, positions in Bohr, pseudopotential metadata)
+AtomicSystem(lattice, species_names, types_and_coords; net_charge=0, periodic=true)
 
-# SCF parameters
-struct SCFParameters
-    max_iter::Int
-    energy_tolerance::Float64
-    density_tolerance::Float64
-    mixing_parameter::Float64
-    mixing_type::String
-end
+# Full DFT system (lattice, basis, electron count, density, potentials, energies)
+DFTSystem(lattice, basis, n_electrons)          # jellium
+DFTSystem(lattice, basis, atomic_system)        # atomic
+
+# SCF parameters (keyword constructor)
+SCFParameters(; max_iter, energy_tolerance, density_tolerance,
+               mixing_parameter, mixing_type)
 ```
 
 ### Main Functions
 
 ```julia
 # Create a uniform electron gas system
-create_uniform_electron_gas(a::Float64, n_electrons::Int, cutoff::Float64, fft_size::Tuple)
+create_uniform_electron_gas(a, n_electrons, cutoff, fft_size)
 
-# Run self-consistent field calculation
+# Run a self-consistent field calculation
 self_consistent_field(system::DFTSystem, params::SCFParameters)
 
-# Parse input file
-parse_input_file(filename::String)
-run_from_input(filename::String)
+# Parse and run input files (DFTB+ HSD format)
+parse_input_file(filename)
+run_from_input(filename)
+parse_input_string(content)
+run_from_input_string(content)
 
-# Parse input string
-parse_input_string(content::String)
-run_from_input_string(content::String)
+# Kohn-Sham solver
+build_hamiltonian(basis, v_eff, v_nl=nothing)
+solve_kohn_sham(system, v_eff, v_nl=nothing; n_electrons)
 ```
+
+### Pseudopotentials
+
+```julia
+# Load the GTH parameter set for an element ("PADE" or "PBE")
+load_gth("Si", "PADE")::GTHPseudopotential
+
+# Local part in reciprocal space (Hartree), G = 0 returns 0
+gth_vloc_G(pp, g2, volume)
+
+# External (ionic) potential on the real-space FFT grid
+build_external_potential!(system)
+
+# Dense Kleinman-Bylander nonlocal matrix over the basis G vectors
+nonlocal_matrix(system)
+
+# Number of valence electrons under the pseudopotential description
+valence_electron_count(system)
+```
+
+Bundled parameter sets: CP2K `GTH_POTENTIALS` subset for H through Kr
+(PADE and PBE). `Geometry.TypeNames` entries must match one of these
+elements.
 
 ### Exchange-Correlation Functionals
 
 ```julia
-# LDA exchange energy per electron (Dirac)
-lda_exchange_energy(density::Float64)
+# LDA exchange energy density (Dirac)
+lda_exchange_energy(density)
 
-# LDA correlation energy per electron (Perdew-Zunger)
-lda_correlation_energy(density::Float64)
+# LDA correlation energy density (Perdew-Zunger 81)
+lda_correlation_energy(density)
 
 # LDA exchange-correlation potential
-lda_xc_potential(density::Float64)
+lda_xc_potential(density)
 ```
 
 ## Testing
 
-Run the full test suite with the standard Julia test protocol:
+The test suite runs against analytic reference results (jellium plane-wave
+solution, GTH/HGH reference values from DFTK, Poisson-equation normalization
+checks) and end-to-end calculations:
 
 ```bash
 julia --project=@. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
@@ -272,12 +353,21 @@ Or directly:
 julia --project=@. test/runtests.jl
 ```
 
-## Performance Considerations
+Continuous integration runs the suite on Julia 1.10 and 1.11
+(`.github/workflows/ci.yml`).
 
-- **FFTW**: Pre-planning FFTs for better performance
-- **Memory**: Pre-allocate arrays to reduce GC overhead
-- **Parallelism**: Threads.jl support for multi-threaded FFTs
-- **GPU**: CUDA.jl support planned for Phase 4
+## Current Limitations
+
+- **Gamma point only**: no k-point sampling yet, so band structures and
+  converged total energies for periodic materials are not available
+- **No ion-ion energy**: the Ewald (Madelung) term is not yet implemented;
+  total energies of atomic systems are offset by this missing constant
+  (eigenvalues and densities are unaffected)
+- **Dense diagonalization**: the Kohn-Sham Hamiltonian is built and
+  diagonalized densely, limiting practical basis sizes to a few thousand
+  G-vectors
+- **LDA only**: GGA (PBE) functionals are planned; GTH-PBE parameters are
+  already bundled for when PBE arrives
 
 ## Contributing
 
@@ -294,6 +384,10 @@ MIT License - see LICENSE file for details.
 ## Acknowledgments
 
 - Inspired by Quantum ESPRESSO, VASP, and DFTB+
+- GTH/HGH pseudopotential parameters from the CP2K `GTH_POTENTIALS` database
+  (Goedecker-Teter-Hutter, PRB 54, 1703 (1996); Hartwigsen-Goedecker-Hutter,
+  PRB 58, 3641 (1998))
+- Reference values for validation cross-checked against the DFTK.jl test suite
 - Built with Julia for performance and productivity
 - Uses FFTW.jl for efficient FFT operations
 
