@@ -113,9 +113,10 @@ function initialize_density(system::DFTSystem)
     uniform_density = n_electrons / volume
     
     # Create uniform density array
-    density_data = fill(uniform_density, nx, ny, nz)
+    density = ElectronDensity((nx, ny, nz))
+    density.data .= uniform_density
     
-    return ElectronDensity((nx, ny, nz), density_data)
+    return density
 end
 
 """
@@ -274,13 +275,6 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
     # Store old density for mixing
     old_density = copy(system.density.data)
     old_energy = 0.0
-    
-    # Print SCF header
-    println("
-***  SCF Iterations")
-    println()
-    println(" iSCF   Total Energy (Ha)    Energy Diff (Ha)    Density Diff")
-    println("-"^78)
     
     # Print SCF header
     println("

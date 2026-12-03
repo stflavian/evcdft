@@ -343,7 +343,7 @@ end
     - external: External energy (e.g., ion-electron)
     - total: Total energy
 """
-struct EnergyComponents
+mutable struct EnergyComponents
     kinetic::Float64
     hartree::Float64
     exchange::Float64

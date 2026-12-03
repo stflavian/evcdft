@@ -642,7 +642,6 @@ function print_summary(result::DFTSystem, config::InputConfig)
     
     println()
     println("="^78)
-end
     
     # Electrons
     println("\nElectrons:")
