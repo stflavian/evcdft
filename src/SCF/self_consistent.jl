@@ -12,6 +12,7 @@ using ..Types: DFTSystem, Lattice, PlaneWaveBasis, ElectronDensity,
                 ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters
 using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forward, fft_backward
 using ..XCFunctionals: compute_lda_xc
+using ..KohnSham: solve_kohn_sham, store_states!
 
 # Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
@@ -205,9 +206,13 @@ end
 """
     Run a single SCF iteration.
     
-    For a uniform electron gas (jellium model), the density remains uniform.
-    In this simplified implementation, we compute the potentials and energy
-    but keep the density uniform, which is the correct solution for jellium.
+    Solves the Kohn-Sham eigenproblem for the current effective
+    potential, rebuilds the density from the occupied orbitals, and
+    assembles the energy components.
+    
+    For the uniform electron gas (jellium) the positive background
+    cancels the Hartree G=0 term, and the self-consistent density is
+    uniform; the general path is identical and reduces to it.
     
     Args:
     - system: DFTSystem
@@ -215,13 +220,17 @@ end
     
     Returns:
     - new_energy: Total energy after this iteration
-    - new_density: New electron density (for jellium, same as input)
+    - new_density: New electron density on the FFT grid
 """
 function scf_iteration!(system::DFTSystem, params::SCFParameters)
     volume = system.lattice.volume
     n_electrons = system.electrons
     
-    # Compute Hartree potential
+    if !(system.basis isa PlaneWaveBasis)
+        error("SCF requires a plane wave basis")
+    end
+    
+    # Compute Hartree potential from the current density
     hartree_potential = compute_hartree_potential(system.density, system.basis)
     system.potential.hartree .= hartree_potential
     
@@ -230,35 +239,34 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     system.potential.exchange .= xc_potential
     system.potential.correlation .= 0.0
     
-    # For jellium model: add positive background potential to cancel Hartree
-    # The positive background creates a potential V_b = -V_H
-    # So total electrostatic potential = V_H + V_b = 0
-    # This means the Kohn-Sham potential is just V_xc
+    # Effective potential (external is set by the caller, e.g. the
+    # ionic pseudopotential once available)
+    v_eff = system.potential.hartree .+ system.potential.exchange .+
+            system.potential.external
     
-    # Compute energy components
+    # Solve the Kohn-Sham eigenproblem
+    solution = solve_kohn_sham(system, v_eff)
+    
+    # Store the Kohn-Sham states for atomic systems
+    if system.states !== nothing
+        store_states!(system.states, solution)
+    end
+    
+    # Assemble energy components
+    system.energies.kinetic = solution.kinetic_energy
     system.energies.hartree = compute_hartree_energy(system.density.data, hartree_potential, volume)
     system.energies.exchange = xc_energy
     system.energies.correlation = 0.0
-    
-    # For uniform electron gas, add kinetic energy estimate
-    # Kinetic energy from Thomas-Fermi: T = (3/10) * (3*pi^2)^(2/3) * integral(n^(5/3)) dr
-    # For uniform density: T = (3/10) * (3*pi^2)^(2/3) * n^(2/3) * N
-    uniform_density = n_electrons / volume
-    if uniform_density > 0
-        tf_kinetic = (3.0 / 10.0) * (3.0 * pi^2)^(2/3) * uniform_density^(2/3) * n_electrons
-        system.energies.kinetic = tf_kinetic
-    else
-        system.energies.kinetic = 0.0
-    end
+    n_grid = length(system.density.data)
+    system.energies.external = sum(system.density.data .* system.potential.external) *
+                                (volume / n_grid)
     
     # Total energy
-    system.energies.total = system.energies.kinetic + system.energies.hartree + system.energies.exchange
+    system.energies.total = system.energies.kinetic + system.energies.hartree +
+                            system.energies.exchange + system.energies.correlation +
+                            system.energies.external
     
-    # For uniform electron gas, the density remains uniform
-    # This is the correct self-consistent solution for jellium
-    new_density_data = copy(system.density.data)
-    
-    return system.energies.total, new_density_data
+    return system.energies.total, solution.density
 end
 
 """

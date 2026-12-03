@@ -19,6 +19,7 @@ include("Basis/plane_wave.jl")
 include("Potential/xc_functionals.jl")
 
 # Include SCF modules
+include("SCF/kohn_sham.jl")
 include("SCF/self_consistent.jl")
 
 # Include IO modules
@@ -167,6 +168,7 @@ using .Types
 using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem, AtomicSpecies, Atom, AtomicSystem, Wavefunction, KohnShamStates
 using .PlaneWave
 using .XCFunctionals
+using .KohnSham
 using .SelfConsistent
 using .HSDParser
 using .InputParser
@@ -207,6 +209,8 @@ export compute_hartree_potential, compute_hartree_energy
 export run_scf!, self_consistent_field
 
 export initialize_uniform_density
+export build_g_index_map, apply_hamiltonian, build_hamiltonian, solve_kohn_sham
+export compute_occupations, find_fermi_energy, compute_density_from_orbitals
 export create_uniform_electron_gas, jellium_energy_per_electron, jellium_total_energy
 
 # Export IO functions

@@ -29,4 +29,5 @@ using EVC_DFT.Units
     include("test_input.jl")
     include("test_phase1.jl")
     include("test_phase2a.jl")
+    include("test_kohn_sham.jl")
 end

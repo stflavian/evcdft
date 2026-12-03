@@ -201,7 +201,7 @@ end
     - fermi_energy: Fermi energy (Hartree)
     - eigenvalues: Eigenvalues for all bands
 """
-struct KohnShamStates
+mutable struct KohnShamStates
     wavefunctions::Vector{Union{Nothing, Wavefunction}}
     n_bands::Int
     fermi_energy::Float64
@@ -258,14 +258,18 @@ struct PlaneWaveBasis <: AbstractBasis
     
     function PlaneWaveBasis(lattice::Lattice, cutoff::Float64, fft_size::Tuple{Int, Int, Int})
         # Generate all reciprocal lattice vectors within cutoff
-        nx, ny, nz = fft_size
+        # Frequencies follow the FFT convention: 0..n/2 and -n/2+1..-1,
+        # so each G vector maps to a unique FFT grid slot
+        fx = fft_frequencies(fft_size[1])
+        fy = fft_frequencies(fft_size[2])
+        fz = fft_frequencies(fft_size[3])
         g_vectors = Vector{Vector{Int}}()
         g2_list = Vector{Float64}()
         
         # Generate G vectors: G = i*b1 + j*b2 + k*b3
-        for i in -div(nx, 2):div(nx, 2)
-            for j in -div(ny, 2):div(ny, 2)
-                for k in -div(nz, 2):div(nz, 2)
+        for i in fx
+            for j in fy
+                for k in fz
                     g_vec = [i, j, k]
                     g_cart = i * lattice.b1 + j * lattice.b2 + k * lattice.b3
                     g2 = dot(g_cart, g_cart)
@@ -460,6 +464,16 @@ end
 # =============================================================================
 # Utility Functions
 # =============================================================================
+
+"""
+    FFT frequency labels for a dimension of size n: 0, 1, ..., n/2,
+    -n/2+1, ..., -1 (FFTW convention). Each label maps to a unique grid
+    slot and together they span one full period of the grid.
+"""
+function fft_frequencies(n::Int)::Vector{Int}
+    h = div(n, 2)
+    return iseven(n) ? vcat(collect(0:h), collect(-h+1:-1)) : vcat(collect(0:h), collect(-h:-1))
+end
 
 """
     Convert Cartesian coordinates to fractional coordinates.
