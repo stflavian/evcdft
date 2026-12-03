@@ -13,7 +13,8 @@ import ..Types: AbstractBasis
 
 # Export the main type and functions
 export PlaneWaveBasis, compute_kinetic_energy, apply_laplacian, 
-       fft_forward, fft_backward, generate_g_vectors
+       fft_forward, fft_backward, generate_g_vectors,
+       compute_hartree_potential, compute_hartree_energy
 
 """
     Generate all reciprocal lattice vectors within a given cutoff.
@@ -150,7 +151,7 @@ end
     Compute the Hartree potential from electron density using FFT.
     
     The Hartree potential satisfies Poisson's equation: ∇²V_H = -4πρ
-    In reciprocal space: V_H(G) = -4πρ(G) / |G|²
+    In reciprocal space: V_H(G) = +4πρ(G) / |G|²
     
     Args:
     - density: Electron density in real space
@@ -181,14 +182,17 @@ function compute_hartree_potential(density::ElectronDensity, basis::PlaneWaveBas
         # Handle G=0 term (uniform background charge)
         # For a neutral system, ρ(G=0) = 0, so V_H(G=0) = 0
         if g2 > 1e-12  # Avoid division by zero
-            potential_recip[i, j, k] = -4π * density_recip[i, j, k] / g2
+            potential_recip[i, j, k] = 4π * density_recip[i, j, k] / g2
         else
             potential_recip[i, j, k] = 0.0
         end
     end
     
-    # Backward FFT to get potential in real space
-    potential_real = fft_backward(potential_recip)
+    # Backward FFT to get potential in real space. The stored reciprocal
+    # values are Omega * V(G) (the density FFT is unnormalized), so
+    # V(r) = (1/Omega) * sum_G V(G) exp(iG.r) = ifft(...)/Omega
+    volume = basis.lattice.volume
+    potential_real = fft_backward(potential_recip) ./ volume
     
     return potential_real
 end

@@ -17,8 +17,10 @@ include("Basis/plane_wave.jl")
 
 # Include potential modules
 include("Potential/xc_functionals.jl")
+include("Potential/pseudopotentials.jl")
 
 # Include SCF modules
+include("SCF/kohn_sham.jl")
 include("SCF/self_consistent.jl")
 
 # Include IO modules
@@ -96,7 +98,7 @@ function create_atomic_system(lattice_constant_or_vectors::Union{Float64, Matrix
     
     # Convert types_and_coords to Bohr if needed (assume Angstrom input)
     types_and_coords_bohr = copy(types_and_coords)
-    types_and_coords_bohr[:, 2:4] .*= angstrom_to_bohr
+    types_and_coords_bohr[:, 2:4] .= to_bohr(types_and_coords_bohr[:, 2:4])
     
     # Create atomic system
     atomic_system = AtomicSystem(lattice, species_names, types_and_coords_bohr,
@@ -167,6 +169,8 @@ using .Types
 using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem, AtomicSpecies, Atom, AtomicSystem, Wavefunction, KohnShamStates
 using .PlaneWave
 using .XCFunctionals
+using .Pseudopotentials
+using .KohnSham
 using .SelfConsistent
 using .HSDParser
 using .InputParser
@@ -207,6 +211,10 @@ export compute_hartree_potential, compute_hartree_energy
 export run_scf!, self_consistent_field
 
 export initialize_uniform_density
+export build_g_index_map, apply_hamiltonian, build_hamiltonian, solve_kohn_sham
+export compute_occupations, find_fermi_energy, compute_density_from_orbitals
+export GTHPseudopotential, load_gth, gth_vloc_G
+export build_external_potential!, nonlocal_matrix, valence_electron_count
 export create_uniform_electron_gas, jellium_energy_per_electron, jellium_total_energy
 
 # Export IO functions

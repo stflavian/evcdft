@@ -19,6 +19,7 @@ using ..Units
 
 # Export the main types and functions
 export HSDNode, parse_hsd_file, parse_hsd_string
+export tokenize, get_node, get_value, print_node
 
 """
     Token types for the HSD lexer.
@@ -47,7 +48,7 @@ end
 """
 mutable struct HSDNode
     name::String
-    value::Union{Nothing, String, Float64, Int, Vector{Float64}, Vector{Int}, Vector{String}}
+    value::Union{Nothing, String, Float64, Int, Bool, Vector{Float64}, Vector{Int}, Vector{String}}
     children::Dict{String, HSDNode}
     units::Union{Nothing, String}
     is_array::Bool
@@ -251,112 +252,146 @@ end
 
 """
     Parse a block (enclosed in { } or at top level).
+
+    Handles the DFTB+ HSD syntax:
+    - Key [units] = value
+    - Key [units] { ... }
+    - Key = ModifierKeyword { ... }
+    - Key = { ... } (block without modifier keyword)
+    - Bare number rows (matrix/list rows, split by source line)
+    - Bare strings or identifiers (stored as boolean flags / string entries)
 """
 function parse_block(tokens::Vector{Token}, pos::Int, parent::HSDNode)::Tuple{HSDNode, Int}
     while pos <= length(tokens)
         token = tokens[pos]
-        
+
         if token.type == END_BLOCK || token.type == EOF
             break
         end
-        
+
         if token.type == COMMENT
             pos += 1
             continue
         end
-        
-        # Parse a key-value pair or block
+
         if token.type == IDENTIFIER
             key = token.value
             pos += 1
-            
-            # Check if next token is EQUALS
-            if pos <= length(tokens) && tokens[pos].type == EQUALS
-                pos += 1  # Skip EQUALS
-                
-                # Parse the value
-                value, pos = parse_value(tokens, pos)
-                
-                # Check for units
-                units = nothing
-                if pos <= length(tokens) && tokens[pos].type == LBRACKET
-                    pos += 1  # Skip [
-                    if pos <= length(tokens) && tokens[pos].type == IDENTIFIER
-                        units = tokens[pos].value
-                        pos += 1
-                    end
-                    if pos <= length(tokens) && tokens[pos].type == RBRACKET
-                        pos += 1
-                    end
-                end
-                
-                # Create node with value
-                node = HSDNode(key, value)
-                node.units = units
-                parent.children[key] = node
-            elseif pos <= length(tokens) && tokens[pos].type == BEGIN_BLOCK
-                pos += 1  # Skip {
-                
-                # Create block node
-                node = HSDNode(key)
-                parent.children[key] = node
-                
-                # Parse the block contents
-                node, pos = parse_block(tokens, pos, node)
-                
-                # Skip closing }
-                if pos <= length(tokens) && tokens[pos].type == END_BLOCK
+
+            # Optional unit specification: Key [Unit] ...
+            units = nothing
+            if pos <= length(tokens) && tokens[pos].type == LBRACKET
+                pos += 1  # Skip [
+                if pos <= length(tokens) && tokens[pos].type == IDENTIFIER
+                    units = tokens[pos].value
                     pos += 1
                 end
+                if pos <= length(tokens) && tokens[pos].type == RBRACKET
+                    pos += 1  # Skip ]
+                end
+            end
+
+            if pos <= length(tokens) && tokens[pos].type == EQUALS
+                pos += 1  # Skip =
+
+                # Key = { ... }: block without modifier keyword
+                if pos <= length(tokens) && tokens[pos].type == BEGIN_BLOCK
+                    pos += 1  # Skip {
+                    node = HSDNode(key)
+                    node.units = units
+                    parent.children[key] = node
+                    node, pos = parse_block(tokens, pos, node)
+                    if pos <= length(tokens) && tokens[pos].type == END_BLOCK
+                        pos += 1  # Skip }
+                    end
+                else
+                    value, pos = parse_value(tokens, pos)
+
+                    # Key = ModifierKeyword { ... }
+                    if value isa String && pos <= length(tokens) &&
+                       tokens[pos].type == BEGIN_BLOCK
+                        pos += 1  # Skip {
+                        node = HSDNode(key, value)
+                        node.units = units
+                        parent.children[key] = node
+                        node, pos = parse_block(tokens, pos, node)
+                        if pos <= length(tokens) && tokens[pos].type == END_BLOCK
+                            pos += 1  # Skip }
+                        end
+                    else
+                        node = HSDNode(key, value)
+                        node.units = units
+                        parent.children[key] = node
+                    end
+                end
+            elseif pos <= length(tokens) && tokens[pos].type == BEGIN_BLOCK
+                pos += 1  # Skip {
+
+                node = HSDNode(key)
+                node.units = units
+                parent.children[key] = node
+
+                node, pos = parse_block(tokens, pos, node)
+
+                if pos <= length(tokens) && tokens[pos].type == END_BLOCK
+                    pos += 1  # Skip }
+                end
             else
-                # Just an identifier without value - treat as flag
+                # Bare identifier without value: treat as boolean flag
                 node = HSDNode(key, true)
+                node.units = units
                 parent.children[key] = node
             end
-        elseif token.type == BEGIN_BLOCK
-            # Anonymous block - should not happen in valid HSD
-            pos += 1
         elseif token.type == NUMBER
-            # Handle bare numbers in blocks (e.g., matrix rows without keys)
-            # Collect all consecutive numbers on this line as a vector
+            # Matrix/list row: all consecutive numbers on the same source line
+            row_line = token.line
             row_values = Float64[]
-            while pos <= length(tokens) && (tokens[pos].type == NUMBER || tokens[pos].type == COMMA)
-                if tokens[pos].type == NUMBER
-                    push!(row_values, parse(Float64, tokens[pos].value))
-                end
+            while pos <= length(tokens) && tokens[pos].type == NUMBER &&
+                  tokens[pos].line == row_line
+                push!(row_values, parse(Float64, tokens[pos].value))
                 pos += 1
+                if pos <= length(tokens) && tokens[pos].type == COMMA &&
+                   tokens[pos].line == row_line
+                    pos += 1
+                end
             end
-            # Store as an anonymous child with index-based key
             key = string(length(parent.children) + 1)
             node = HSDNode(key, row_values)
             parent.children[key] = node
+        elseif token.type == STRING
+            # Bare string entry in a block (e.g. TypeNames = { "Ga" "As" })
+            key = string(length(parent.children) + 1)
+            node = HSDNode(key, token.value)
+            parent.children[key] = node
+            pos += 1
         else
             pos += 1
         end
     end
-    
+
     return parent, pos
 end
 
 """
-    Parse a value (number, string, array, or identifier).
+    Parse a value (number, string, boolean, or parenthesized array).
 """
-function parse_value(tokens::Vector{Token}, pos::Int)::Tuple{Union{Nothing, String, Float64, Int, Vector}, Int}
+function parse_value(tokens::Vector{Token}, pos::Int)::Tuple{Union{Nothing, String, Float64, Int, Bool, Vector}, Int}
+    if pos > length(tokens)
+        return nothing, pos
+    end
+
     token = tokens[pos]
-    
+
     if token.type == NUMBER
-        # Try to parse as Int first, then Float64
-        try
-            value = parse(Int, token.value)
+        value = tryparse(Int, token.value)
+        if value !== nothing
             return value, pos + 1
-        catch
-            try
-                value = parse(Float64, token.value)
-                return value, pos + 1
-            catch
-                return token.value, pos + 1
-            end
         end
+        value = tryparse(Float64, token.value)
+        if value !== nothing
+            return value, pos + 1
+        end
+        return token.value, pos + 1
     elseif token.type == STRING
         return token.value, pos + 1
     elseif token.type == IDENTIFIER
@@ -369,10 +404,11 @@ function parse_value(tokens::Vector{Token}, pos::Int)::Tuple{Union{Nothing, Stri
             return token.value, pos + 1
         end
     elseif token.type == LPAREN
-        # Parse array
+        # Parse parenthesized array: (1, 2, 3)
         pos += 1  # Skip (
-        elements = []
-        while pos <= length(tokens) && tokens[pos].type != RPAREN
+        elements = Any[]
+        while pos <= length(tokens) && tokens[pos].type != RPAREN &&
+              tokens[pos].type != EOF
             if tokens[pos].type == COMMA
                 pos += 1
                 continue
@@ -381,32 +417,25 @@ function parse_value(tokens::Vector{Token}, pos::Int)::Tuple{Union{Nothing, Stri
             push!(elements, value)
         end
         if pos <= length(tokens) && tokens[pos].type == RPAREN
-            pos += 1
+            pos += 1  # Skip )
         end
-        return elements, pos
-    elseif token.type == LBRACKET
-        # This might be a unit specification, handled elsewhere
-        return nothing, pos
-    elseif token.type == BEGIN_BLOCK
-        # Parse { ... } as array literal
-        pos += 1  # Skip {
-        elements = []
-        while pos <= length(tokens) && tokens[pos].type != END_BLOCK
-            if tokens[pos].type == COMMA
-                pos += 1
-                continue
-            end
-            value, pos = parse_value(tokens, pos)
-            if value !== nothing
-                push!(elements, value)
-            end
-        end
-        if pos <= length(tokens) && tokens[pos].type == END_BLOCK
-            pos += 1  # Skip }
-        end
-        return elements, pos
+        return typify_array(elements), pos
     else
         return nothing, pos + 1
+    end
+end
+
+"""
+    Convert a parsed array of elements to a typed vector that can be stored
+    in an HSDNode value field.
+"""
+function typify_array(elements::Vector{Any})
+    if all(x -> x isa Real, elements)
+        return Float64[Float64(x) for x in elements]
+    elseif all(x -> x isa AbstractString, elements)
+        return String[String(x) for x in elements]
+    else
+        error("Cannot store mixed-type array in HSDNode: $elements")
     end
 end
 
@@ -485,9 +514,9 @@ function get_value(node::HSDNode)
     # Handle unit conversion
     if node.units == "Angstrom" || node.units == "angstrom"
         if value isa Real
-            return value * angstrom_to_bohr
+            return to_bohr(value)
         elseif value isa Vector
-            return value .* angstrom_to_bohr
+            return to_bohr(value)
         end
     elseif node.units == "Bohr" || node.units == "bohr"
         # Already in Bohr, no conversion needed
@@ -497,15 +526,15 @@ function get_value(node::HSDNode)
         return value
     elseif node.units == "eV"
         if value isa Real
-            return value * ev_to_hartree
+            return to_hartree(value)
         elseif value isa Vector
-            return value .* ev_to_hartree
+            return to_hartree(value)
         end
     elseif node.units == "nm" || node.units == "nanometer"
         if value isa Real
-            return value * 10.0 * angstrom_to_bohr  # 1 nm = 10 Å
+            return to_bohr(10.0 * value)  # 1 nm = 10 Å
         elseif value isa Vector
-            return value .* 10.0 .* angstrom_to_bohr
+            return to_bohr(10.0 .* value)
         end
     end
     

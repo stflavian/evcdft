@@ -8,12 +8,8 @@ testing the interaction between different modules.
 using Test
 using LinearAlgebra
 
-# Include the main module
-push!(LOAD_PATH, joinpath(@__DIR__, ".."))
-include(joinpath(@__DIR__, "..", "src", "EVC_DFT.jl"))
-
-# Use the module
-using .EVC_DFT
+# Use the package (loaded by the test runner or the active environment)
+using EVC_DFT
 using EVC_DFT.Constants
 using EVC_DFT.Types
 using EVC_DFT.PlaneWave
@@ -158,8 +154,10 @@ end
         system.potential.exchange .= xc_pot
         system.potential.correlation .= xc_pot
         
-        # Check that potentials are computed
-        @test !all(system.potential.hartree .== 0.0)
+        # For a uniform density the only reciprocal component is G=0,
+        # which is dropped as the jellium background, so the Hartree
+        # potential vanishes identically
+        @test all(isapprox.(system.potential.hartree, 0.0))
         @test !all(system.potential.exchange .== 0.0)
         
         # For uniform density, XC potential should be uniform
@@ -256,8 +254,10 @@ end
         
         system = create_uniform_electron_gas(a, n_electrons, cutoff, fft_size)
         
-        # Modify density
+        # Modify density (uniform value plus a localized perturbation,
+        # so that the density is genuinely non-uniform)
         system.density.data .= 0.2
+        system.density.data[1, 1, 1] = 0.4
         
         # Compute Hartree potential with modified density
         hartree_pot = compute_hartree_potential(system.density, system.basis)

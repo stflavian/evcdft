@@ -14,12 +14,8 @@ For integration tests, see integration_tests.jl
 using Test
 using LinearAlgebra
 
-# Include the main module
-push!(LOAD_PATH, joinpath(@__DIR__, ".."))
-include(joinpath(@__DIR__, "..", "src", "EVC_DFT.jl"))
-
-# Use the module
-using .EVC_DFT
+# Use the package (loaded by the test runner or the active environment)
+using EVC_DFT
 using EVC_DFT.Constants
 using EVC_DFT.Types
 using EVC_DFT.PlaneWave
@@ -36,8 +32,8 @@ using EVC_DFT.SelfConsistent
     @test hartree_to_ev ≈ 27.211386245988
     @test ev_to_hartree ≈ 1.0 / 27.211386245988
     
-    # Test Bohr radius
-    @test a0 ≈ 0.5291772109038427 * 1e-10 * 1.8897259886
+    # Test Bohr radius (a0 is defined in SI units, i.e. meters)
+    @test a0 ≈ 0.5291772109038427e-10 rtol=1e-9
 end
 
 @testset "Core Types" begin
@@ -206,9 +202,9 @@ end
     # Known values for rs=2:
     # Kinetic: 2.8376 / 4 = 0.7094
     # Exchange: -0.9163 / 2 = -0.45815
-    # Correlation: approximately -0.14 (from Perdew-Zunger)
-    # Total: approximately 0.7094 - 0.45815 - 0.14 ≈ 0.111
-    @test energy ≈ 0.111
+    # Correlation (Perdew-Zunger): -0.1423 / (1 + 1.0529*sqrt(2) + 0.3334*2) = -0.04510
+    # Total: approximately 0.7094 - 0.45815 - 0.04510 ≈ 0.2062
+    @test energy ≈ 0.2062 atol=1e-3
     
     # Test with different rs values
     rs = 1.0
@@ -261,8 +257,11 @@ end
     @test system.basis.fft_size == fft_size
     
     # Test jellium_total_energy
+    # For this density (rs ≈ 2) the kinetic energy dominates and the
+    # jellium energy per electron is positive (≈ 0.23 Ha)
     total_energy = jellium_total_energy(system)
-    @test total_energy < 0.0  # Should be negative for bound system
+    @test total_energy > 0.0
+    @test total_energy ≈ 4 * jellium_energy_per_electron((3.0 / (4π * (4 / 5.0^3)))^(1/3)) atol=1e-6
 end
 
 # Print test summary

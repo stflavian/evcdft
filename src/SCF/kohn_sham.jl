@@ -1,0 +1,311 @@
+"""
+Kohn-Sham solver for plane-wave DFT.
+
+Implements the machinery required to solve the Kohn-Sham equations on a
+plane-wave basis at the Gamma point:
+
+- Application of the Hamiltonian H = T + V_eff to orbitals in G-space,
+  with the local potential applied through FFTs
+- Dense Hermitian diagonalization of the Hamiltonian
+- Fixed occupations (insulators) or Fermi-Dirac smearing (metals)
+- Reconstruction of the electron density from the occupied orbitals
+
+Conventions
+-----------
+Orbitals are stored as coefficient vectors c over the basis G-vectors,
+normalized such that sum(|c|^2) = 1. The real-space orbital is
+
+    psi(r) = (1/sqrt(Omega)) * sum_G c_G exp(i G.r)
+
+and on the FFT grid (N points, cell volume Omega) it is evaluated as
+
+    psi(r_i) = (N / sqrt(Omega)) * ifft(psig)[i]
+
+where psig is the coefficient vector scattered onto the grid. With this
+convention the local potential acts in G-space as
+
+    (V psi)_G' = fft(V .* ifft(psig))[G']
+
+and the density is
+
+    rho(r_i) = sum_b f_b |psi_b(r_i)|^2
+"""
+
+module KohnSham
+
+using LinearAlgebra
+using FFTW
+
+using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates
+using ..PlaneWave: fft_forward, fft_backward
+
+export build_g_index_map, apply_hamiltonian, build_hamiltonian,
+       solve_kohn_sham, compute_occupations, find_fermi_energy,
+       compute_density_from_orbitals
+
+"""
+    Linear indices into the FFT grid for each G vector of the basis.
+
+    The returned map is injective: every G vector of the basis occupies
+    a distinct grid slot (0-based frequency g maps to 1-based slot
+    mod1(g, n)).
+"""
+function build_g_index_map(basis::PlaneWaveBasis)::Vector{Int}
+    nx, ny, nz = basis.fft_size
+    li = LinearIndices((nx, ny, nz))
+    return [li[mod1(g[1], nx), mod1(g[2], ny), mod1(g[3], nz)]
+            for g in basis.g_vectors]
+end
+
+"""
+    Scatter orbital coefficients onto a zeroed FFT grid.
+"""
+function scatter_to_grid!(psig::Array{ComplexF64, 3},
+                          c::Vector{ComplexF64},
+                          gmap::Vector{Int})
+    fill!(psig, zero(ComplexF64))
+    psig[gmap] .= c
+    return psig
+end
+
+"""
+    Apply the Kohn-Sham Hamiltonian H = T + V_eff to an orbital.
+
+    Args:
+    - c: Orbital coefficients over the basis G-vectors
+    - basis: Plane-wave basis
+    - v_eff: Effective potential on the real-space FFT grid (Hartree)
+    - gmap: G-vector to grid index map (see build_g_index_map)
+
+    Returns:
+    - H c in G-space
+"""
+function apply_hamiltonian(c::Vector{ComplexF64}, basis::PlaneWaveBasis,
+                            v_eff::Array{Float64, 3}, gmap::Vector{Int})
+    psig = zeros(ComplexF64, basis.fft_size)
+    scatter_to_grid!(psig, c, gmap)
+    vpsi = FFTW.ifft(psig)
+    vpsi .*= v_eff
+    out = FFTW.fft(vpsi)
+    out_g = out[gmap]
+    out_g .+= (basis.g2 ./ 2) .* c
+    return out_g
+end
+
+"""
+    Build the dense Hermitian Hamiltonian matrix in the G-vector basis.
+
+    Column j is obtained by applying the Hamiltonian to the j-th unit
+    vector. Practical for basis sets of up to a few thousand G-vectors.
+"""
+function build_hamiltonian(basis::PlaneWaveBasis, v_eff::Array{Float64, 3},
+                           v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing)
+    gmap = build_g_index_map(basis)
+    n = basis.n_g
+    H = zeros(ComplexF64, n, n)
+    e = zeros(ComplexF64, n)
+    for j in 1:n
+        e[j] = 1.0
+        H[:, j] .= apply_hamiltonian(e, basis, v_eff, gmap)
+        e[j] = 0.0
+    end
+    if v_nl !== nothing
+        H .+= v_nl
+    end
+    return Hermitian((H + H') ./ 2)
+end
+
+"""
+    Occupations and Fermi energy for a set of eigenvalues.
+
+    For temperature <= 0 the filling is fixed: doubly occupied bands up
+    to the electron count, a singly occupied band for an odd electron
+    number. For temperature > 0 a Fermi-Dirac distribution with the
+    chemical potential fixed by the electron count is used.
+"""
+function compute_occupations(eigenvalues::Vector{Float64}, n_electrons::Int,
+                             temperature::Float64=0.0)
+    n_bands = length(eigenvalues)
+    occupations = zeros(Float64, n_bands)
+
+    if temperature <= 0.0
+        n_occ = div(n_electrons, 2)
+        if 2 * n_occ + (isodd(n_electrons) ? 1 : 0) > n_bands
+            error("Basis too small: cannot accommodate $n_electrons electrons in $n_bands bands")
+        end
+        occupations[1:n_occ] .= 2.0
+        if isodd(n_electrons)
+            occupations[n_occ + 1] = 1.0
+            fermi = eigenvalues[n_occ + 1]
+        else
+            fermi = n_occ >= 1 ? eigenvalues[n_occ] : eigenvalues[1]
+        end
+    else
+        fermi = find_fermi_energy(eigenvalues, n_electrons, temperature)
+        for b in 1:n_bands
+            occupations[b] = 2.0 / (1.0 + exp((eigenvalues[b] - fermi) / temperature))
+        end
+    end
+
+    return occupations, fermi
+end
+
+"""
+    Fermi (chemical potential) energy for Fermi-Dirac smearing, located
+    by bisection such that the occupations sum to the electron count.
+"""
+function find_fermi_energy(eigenvalues::Vector{Float64}, n_electrons::Int,
+                           temperature::Float64)
+    margin = 20.0 * temperature + 1.0
+    lo = minimum(eigenvalues) - margin
+    hi = maximum(eigenvalues) + margin
+
+    for _ in 1:200
+        mid = (lo + hi) / 2
+        n_filled = sum(2.0 / (1.0 + exp((ε - mid) / temperature)) for ε in eigenvalues)
+        if n_filled > n_electrons
+            hi = mid
+        else
+            lo = mid
+        end
+    end
+
+    return (lo + hi) / 2
+end
+
+"""
+    Electron density on the FFT grid from occupied orbitals.
+
+    rho(r) = sum_b f_b |psi_b(r)|^2
+
+    Args:
+    - basis: Plane-wave basis
+    - coefficients: G-space coefficient matrix (n_g x n_bands)
+    - occupations: Occupation number per band
+    - gmap: G-vector to grid index map
+
+    Returns:
+    - Density on the real-space grid (Bohr^-3)
+"""
+function compute_density_from_orbitals(basis::PlaneWaveBasis,
+                                        coefficients::Matrix{ComplexF64},
+                                        occupations::Vector{Float64},
+                                        gmap::Vector{Int})
+    nx, ny, nz = basis.fft_size
+    ngrid = nx * ny * nz
+    volume = basis.lattice.volume
+    n_bands = size(coefficients, 2)
+
+    density = zeros(Float64, nx, ny, nz)
+    psig = zeros(ComplexF64, nx, ny, nz)
+
+    for b in 1:n_bands
+        occupations[b] == 0.0 && continue
+        scatter_to_grid!(psig, coefficients[:, b], gmap)
+        psir = FFTW.ifft(psig)
+        psir .*= (ngrid / sqrt(volume))
+        density .+= occupations[b] .* abs2.(psir)
+    end
+
+    return density
+end
+
+"""
+    Kinetic energy sum_b f_b <psi_b| -1/2 laplacian |psi_b> (Hartree).
+"""
+function kinetic_energy_sum(basis::PlaneWaveBasis,
+                            coefficients::Matrix{ComplexF64},
+                            occupations::Vector{Float64})
+    n_bands = size(coefficients, 2)
+    ekin = 0.0
+    for b in 1:n_bands
+        occupations[b] == 0.0 && continue
+        c = coefficients[:, b]
+        ekin += occupations[b] * real(dot(c, (basis.g2 ./ 2) .* c))
+    end
+    return ekin
+end
+
+"""
+    Solve the Kohn-Sham eigenproblem for a system and effective potential.
+
+    Diagonalizes H = T + V_eff in the plane-wave basis at Gamma,
+    determines occupations, and reconstructs the density.
+
+    Returns a NamedTuple with:
+    - eigenvalues: Band eigenvalues (Hartree), sorted ascending
+    - coefficients: G-space coefficient matrix (n_g x n_bands)
+    - real_wavefunctions: Real-space orbitals on the FFT grid
+    - occupations: Occupation numbers
+    - fermi_energy: Fermi energy (Hartree)
+    - kinetic_energy: Sum of occupied band kinetic energies (Hartree)
+    - density: Reconstructed electron density (Bohr^-3)
+"""
+function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
+                           v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing;
+                           n_electrons::Int=system.electrons)
+    basis = system.basis
+    if !(basis isa PlaneWaveBasis)
+        error("Kohn-Sham solver requires a plane wave basis")
+    end
+    if n_electrons < 0
+        error("System has a negative electron count")
+    end
+
+    gmap = build_g_index_map(basis)
+    H = build_hamiltonian(basis, v_eff, v_nl)
+    eigenvalues, coefficients = eigen(H)
+
+    occupations, fermi = compute_occupations(eigenvalues, n_electrons,
+                                             system.temperature)
+
+    density = compute_density_from_orbitals(basis, coefficients,
+                                              occupations, gmap)
+    ekin = kinetic_energy_sum(basis, coefficients, occupations)
+
+    enl = 0.0
+    if v_nl !== nothing
+        hpsi = v_nl * coefficients
+        for b in 1:size(coefficients, 2)
+            enl += occupations[b] * real(dot(coefficients[:, b], hpsi[:, b]))
+        end
+    end
+
+    n_bands = size(coefficients, 2)
+    ngrid = prod(basis.fft_size)
+    volume = basis.lattice.volume
+    real_wavefunctions = Vector{Array{ComplexF64, 3}}(undef, n_bands)
+    psig = zeros(ComplexF64, basis.fft_size)
+    for b in 1:n_bands
+        scatter_to_grid!(psig, coefficients[:, b], gmap)
+        psir = FFTW.ifft(psig)
+        psir .*= (ngrid / sqrt(volume))
+        real_wavefunctions[b] = copy(psir)
+    end
+
+    return (eigenvalues = eigenvalues,
+            coefficients = coefficients,
+            real_wavefunctions = real_wavefunctions,
+            occupations = occupations,
+            fermi_energy = fermi,
+            kinetic_energy = ekin,
+            nonlocal_energy = enl,
+            density = density)
+end
+
+"""
+    Store the solution of solve_kohn_sham into a KohnShamStates object.
+"""
+function store_states!(states::KohnShamStates, solution)
+    n_store = min(states.n_bands, length(solution.eigenvalues))
+    for b in 1:n_store
+        states.wavefunctions[b] = Wavefunction(solution.real_wavefunctions[b],
+                                                solution.eigenvalues[b],
+                                                solution.occupations[b], b)
+    end
+    states.eigenvalues[1:n_store] = solution.eigenvalues[1:n_store]
+    states.fermi_energy = solution.fermi_energy
+    return states
+end
+
+end # module KohnSham
