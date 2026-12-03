@@ -12,7 +12,7 @@ using ..Types: ElectronDensity
 # Export the main functions
 export lda_exchange_energy, lda_correlation_energy, lda_xc_energy,
        lda_exchange_potential, lda_correlation_potential, lda_xc_potential,
-       compute_lda_energy, compute_lda_potential
+       compute_lda_energy, compute_lda_potential, compute_lda_xc
 
 """
     Exchange energy per electron in LDA (Dirac exchange).
@@ -56,19 +56,23 @@ function lda_correlation_energy(density::Float64)
     # Wigner-Seitz radius
     rs = (3.0 / (4π * density))^(1/3)
     
-    # Perdew-Zunger parameterization (from Ceperley-Alder quantum Monte Carlo)
-    # For rs >= 1
+    # Perdew-Zunger (1981) parameterization, unpolarized
+    # (from Ceperley-Alder quantum Monte Carlo data)
+    #
+    # For rs >= 1:
+    #   εc = -γ / (1 + β₁√rs + β₂ rs)
+    #   with γ = 0.1423, β₁ = 1.0529, β₂ = 0.3334
+    #
+    # For rs < 1 (high density):
+    #   εc = A ln(rs) + B + C rs ln(rs) + D rs
+    #   with A = 0.0311, B = -0.0480, C = 0.0020, D = -0.0116
     if rs >= 1.0
         sqrt_rs = sqrt(rs)
-        num = -0.1423 * (1.0 + 1.0529 * sqrt_rs + 0.3334 * rs)
-        den = 1.0 + 1.0529 * sqrt_rs + 0.3334 * rs + 0.00264 * rs * sqrt_rs
-        return num / den
+        den = 1.0 + 1.0529 * sqrt_rs + 0.3334 * rs
+        return -0.1423 / den
     else
-        # For rs < 1 (high density)
         log_rs = log(rs)
-        num = -0.0480 * (1.0 + 1.1310 * sqrt(rs) + 0.5282 * rs + 0.0960 * rs * sqrt(rs))
-        den = 1.0 + 1.6344 * sqrt(rs) + 0.4929 * rs + 0.1164 * rs * sqrt(rs)
-        return num / den + (0.0311 * log_rs - 0.0470)
+        return 0.0311 * log_rs - 0.0480 + 0.0020 * rs * log_rs - 0.0116 * rs
     end
 end
 
@@ -128,47 +132,33 @@ function lda_correlation_potential(density::Float64)
     
     rs = (3.0 / (4π * density))^(1/3)
     
+    # V_c = d(n ε_c)/dn = ε_c - (rs/3) dε_c/drs
+    # with the Perdew-Zunger (1981) unpolarized ε_c
     if rs >= 1.0
         sqrt_rs = sqrt(rs)
-        # Parameters for Perdew-Zunger
-        A = -0.1423
-        α1 = 1.0529
-        α2 = 0.3334
+        γ = 0.1423
         β1 = 1.0529
         β2 = 0.3334
-        β3 = 0.00264
         
-        denom = 1.0 + β1 * sqrt_rs + β2 * rs + β3 * rs * sqrt_rs
-        ddenom_drs = 0.5 * (β1 / sqrt_rs + 2β2 + 1.5 * β3 * sqrt_rs)
+        denom = 1.0 + β1 * sqrt_rs + β2 * rs
+        ddenom_drs = 0.5 * β1 / sqrt_rs + β2
         
-        num = A * (1.0 + α1 * sqrt_rs + α2 * rs)
-        dnum_drs = A * (0.5 * α1 / sqrt_rs + α2)
+        ε_c = -γ / denom
+        dεc_drs = γ * ddenom_drs / (denom^2)
         
-        ε_c = num / denom
-        dεc_drs = (dnum_drs * denom - num * ddenom_drs) / (denom^2)
-        
-        # V_c = ε_c + n * dε_c/dn = ε_c - (rs/3) * dε_c/drs
         V_c = ε_c - (rs / 3.0) * dεc_drs
         return V_c
     else
-        # For rs < 1
-        sqrt_rs = sqrt(rs)
-        A = -0.0480
-        α1 = 1.1310
-        α2 = 0.5282
-        α3 = 0.0960
-        β1 = 1.6344
-        β2 = 0.4929
-        β3 = 0.1164
+        # For rs < 1 (high density)
+        A = 0.0311
+        B = -0.0480
+        C = 0.0020
+        D = -0.0116
         
-        denom = 1.0 + β1 * sqrt_rs + β2 * rs + β3 * rs * sqrt_rs
-        ddenom_drs = 0.5 * (β1 / sqrt_rs + 2β2 + 1.5 * β3 * sqrt_rs)
+        log_rs = log(rs)
         
-        num = A * (1.0 + α1 * sqrt_rs + α2 * rs + α3 * rs * sqrt_rs)
-        dnum_drs = A * (0.5 * α1 / sqrt_rs + α2 + 1.5 * α3 * sqrt_rs)
-        
-        ε_c = num / denom + (0.0311 * log(rs) - 0.0470)
-        dεc_drs = (dnum_drs * denom - num * ddenom_drs) / (denom^2) + 0.0311 / rs
+        ε_c = A * log_rs + B + C * rs * log_rs + D * rs
+        dεc_drs = A / rs + C * (log_rs + 1.0) + D
         
         V_c = ε_c - (rs / 3.0) * dεc_drs
         return V_c

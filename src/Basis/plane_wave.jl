@@ -13,7 +13,8 @@ import ..Types: AbstractBasis
 
 # Export the main type and functions
 export PlaneWaveBasis, compute_kinetic_energy, apply_laplacian, 
-       fft_forward, fft_backward, generate_g_vectors
+       fft_forward, fft_backward, generate_g_vectors,
+       compute_hartree_potential, compute_hartree_energy
 
 """
     Generate all reciprocal lattice vectors within a given cutoff.

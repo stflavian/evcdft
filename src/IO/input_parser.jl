@@ -7,15 +7,24 @@ and convert them into EVC_DFT data structures.
 
 module InputParser
 
-using ..Types: Lattice, DFTSystem, SCFParameters, PlaneWaveBasis, AtomicSystem
+using ..Types: Lattice, SimpleCubic, DFTSystem, SCFParameters, PlaneWaveBasis, AtomicSystem
 using ..HSDParser: HSDNode, parse_hsd_file, parse_hsd_string, get_node, get_value
 using ..SelfConsistent: self_consistent_field
 using ..EVC_DFT: create_uniform_electron_gas, jellium_total_energy
 using ..Constants
 using ..Units
 
+# Side length (Bohr) of the default cubic box used for non-periodic atomic
+# systems that do not specify LatticeVectors
+const DEFAULT_NONPERIODIC_BOX = 20.0
+
 # Export main functions
-export parse_input_file, run_from_input, InputConfig
+export InputConfig
+export parse_input_file, parse_input_string
+export run_from_input, run_from_input_string
+export extract_config, validate_input
+export build_lattice, build_atomic_system, build_system, build_scf_parameters
+export print_summary
 
 """
     Configuration structure extracted from input file.
@@ -154,9 +163,9 @@ function extract_lattice_vectors(node::HSDNode)::Dict{String, Any}
         
         # Handle unit conversion if specified on the parent
         if units == "Angstrom" || units == "angstrom"
-            vec1 = angstrom_to_bohr(vec1)
-            vec2 = angstrom_to_bohr(vec2)
-            vec3 = angstrom_to_bohr(vec3)
+            vec1 = to_bohr(vec1)
+            vec2 = to_bohr(vec2)
+            vec3 = to_bohr(vec3)
         end
         
         config["a1"] = vec1
@@ -260,7 +269,7 @@ function extract_types_and_coordinates(node::HSDNode, units::Union{Nothing, Stri
     
     # Convert coordinates from units to Bohr if needed
     if units == "Angstrom" || units == "angstrom"
-        result[:, 2:4] .= angstrom_to_bohr(result[:, 2:4])
+        result[:, 2:4] .= to_bohr(result[:, 2:4])
     end
     
     return result
@@ -375,8 +384,9 @@ function validate_input(config::InputConfig)
     
     # For atomic systems
     if haskey(config.geometry, "TypeNames") && haskey(config.geometry, "TypesAndCoordinates")
-        if !haskey(config.geometry, "LatticeVectors")
-            error("LatticeVectors required for atomic systems")
+        periodic = get(config.geometry, "Periodic", true)
+        if periodic && !haskey(config.geometry, "LatticeVectors")
+            error("LatticeVectors required for periodic atomic systems")
         end
         if length(config.geometry["TypeNames"]) == 0
             error("TypeNames must contain at least one species")
@@ -391,10 +401,9 @@ function validate_input(config::InputConfig)
         if !haskey(config.geometry["ElectronGas"], "NumElectrons")
             error("ElectronGas block must contain NumElectrons")
         end
-    end
-    
-    if isempty(config.options)
-        error("Options block is required")
+        if !haskey(config.geometry, "LatticeVectors")
+            error("LatticeVectors required for jellium systems")
+        end
     end
     
     if !haskey(config.options, "EnergyCutoff")
@@ -460,10 +469,16 @@ end
     - AtomicSystem object
 """
 function build_atomic_system(config::InputConfig)::AtomicSystem
-    lattice = build_lattice(config)
+    periodic = get(config.geometry, "Periodic", true)
+    if haskey(config.geometry, "LatticeVectors")
+        lattice = build_lattice(config)
+    elseif !periodic
+        lattice = SimpleCubic(DEFAULT_NONPERIODIC_BOX)
+    else
+        error("LatticeVectors required for periodic atomic systems")
+    end
     species_names = config.geometry["TypeNames"]
     types_and_coords = config.geometry["TypesAndCoordinates"]
-    periodic = get(config.geometry, "Periodic", true)
     net_charge = config.net_charge
     
     return AtomicSystem(lattice, species_names, types_and_coords,
@@ -637,7 +652,7 @@ function print_summary(result::DFTSystem, config::InputConfig)
     
     # Energy output
     total_ha = result.energies.total
-    total_ev = hartree_to_ev(total_ha)
+    total_ev = to_ev(total_ha)
     
     println("Total Energy:                   ", lpad(string(round(total_ha; digits=10)), 18), " H  ", lpad(string(round(total_ev; digits=6)), 18), " eV")
     println("Hartree Energy:                ", lpad(string(round(result.energies.hartree; digits=10)), 18), " H")

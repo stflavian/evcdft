@@ -10,6 +10,17 @@ Atomic units:
 
 module Constants
 
+export hbar_SI, m_e_SI, e_SI, epsilon0_SI, c_SI
+export a0, E_h
+export hbar, m_e, e, epsilon0
+export angstrom_to_bohr, bohr_to_angstrom
+export hartree_to_ev, ev_to_hartree
+export hartree_to_joule, joule_to_hartree
+export hartree_to_kcal_mol, kcal_mol_to_hartree
+export twopi, sqrtpi, sqrt2, fourpi, twopi_sqrt
+export ryberg, mu_B, alpha
+export ATOMIC_NUMBERS, get_atomic_number
+
 # Fundamental constants in SI units
 const hbar_SI = 1.0545718176461565e-34      # Reduced Planck constant (J·s)
 const m_e_SI = 9.109383701528254e-31     # Electron mass (kg)

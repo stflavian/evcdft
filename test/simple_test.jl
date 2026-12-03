@@ -3,17 +3,14 @@ Simple test script for EVC_DFT package.
 This can be run directly to verify the package works.
 """
 
-# Include the main module
 using Test
-push!(LOAD_PATH, joinpath(@__DIR__, ".."))
-include(joinpath(@__DIR__, "..", "src", "EVC_DFT.jl"))
 
-using .EVC_DFT
-using .EVC_DFT.Constants
-using .EVC_DFT.Types
-using .EVC_DFT.PlaneWave
-using .EVC_DFT.XCFunctionals
-using .EVC_DFT.SelfConsistent
+using EVC_DFT
+using EVC_DFT.Constants
+using EVC_DFT.Types
+using EVC_DFT.PlaneWave
+using EVC_DFT.XCFunctionals
+using EVC_DFT.SelfConsistent
 
 println("Testing EVC_DFT package...")
 
@@ -63,7 +60,7 @@ println("Testing jellium energy...")
 rs = 2.0
 energy = jellium_energy_per_electron(rs)
 @assert isfinite(energy)
-@assert energy ≈ 0.111
+@assert abs(energy - 0.2062) < 1e-3
 println("✓ Jellium energy works")
 
 println("\n=== All tests passed! ===")

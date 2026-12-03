@@ -19,7 +19,7 @@ using EVC_DFT.Units
     # Test simple tokenization
     input = "Key = Value"
     tokens = HSDParser.tokenize(input)
-    @test length(tokens) == 3  # Key, =, Value, EOF
+    @test length(tokens) == 4  # Key, =, Value, EOF
     @test tokens[1].type == HSDParser.IDENTIFIER
     @test tokens[1].value == "Key"
     @test tokens[2].type == HSDParser.EQUALS
@@ -55,15 +55,16 @@ using EVC_DFT.Units
     input = "Block = { }"
     tokens = HSDParser.tokenize(input)
     @test tokens[3].type == HSDParser.BEGIN_BLOCK
-    @test tokens[5].type == HSDParser.END_BLOCK
+    @test tokens[4].type == HSDParser.END_BLOCK
+    @test tokens[5].type == HSDParser.EOF
     
     # Test arrays
     input = "Array = (1, 2, 3)"
     tokens = HSDParser.tokenize(input)
     @test tokens[3].type == HSDParser.LPAREN
     @test tokens[4].type == HSDParser.NUMBER
-    @test tokens[6].type == HSDParser.COMMA
-    @test tokens[8].type == HSDParser.RPAREN
+    @test tokens[5].type == HSDParser.COMMA
+    @test tokens[9].type == HSDParser.RPAREN
     
     # Test comments
     input = "# This is a comment"
@@ -77,9 +78,10 @@ using EVC_DFT.Units
     # Test units
     input = "Length [Angstrom] = 5.0"
     tokens = HSDParser.tokenize(input)
-    @test tokens[3].type == HSDParser.LBRACKET
-    @test tokens[4].type == HSDParser.IDENTIFIER
-    @test tokens[4].value == "Angstrom"
+    @test tokens[2].type == HSDParser.LBRACKET
+    @test tokens[3].type == HSDParser.IDENTIFIER
+    @test tokens[3].value == "Angstrom"
+    @test tokens[4].type == HSDParser.RBRACKET
     @test tokens[6].type == HSDParser.NUMBER
 end
 
@@ -257,7 +259,7 @@ end
     
     root = parse_hsd_string(input)
     config = extract_config(root)
-    @test_throws ErrorException("Geometry block must contain LatticeVectors or ElectronGas") validate_input(config)
+    @test_throws ErrorException("Geometry block must contain ElectronGas or (TypeNames and TypesAndCoordinates)") validate_input(config)
     
     # Test missing NumElectrons
     input = """
@@ -437,7 +439,8 @@ end
     result = run_from_input_string(input)
     
     @test result.energies.total < 0.0  # Should have negative energy
-    @test result.energies.hartree < 0.0
+    # For jellium the uniform background cancels the Hartree G=0 term
+    @test result.energies.hartree ≈ 0.0
 end
 
 # Print test summary

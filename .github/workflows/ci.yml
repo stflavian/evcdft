@@ -1,19 +1,27 @@
-name: EVC_DFT CI
+name: CI
 
 on:
   push:
-    branches: [ never ]
+    branches: [main]
   pull_request:
-    branches: [ never ]
+    branches: [main]
 
 jobs:
   test:
-    name: Julia 1.12 on Ubuntu - DISABLED
-    runs-on: ubuntu-latest
-    
+    name: Julia ${{ matrix.version }} - ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.10', '1.11']
+        os: [ubuntu-latest]
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-      
-    - name: This workflow is disabled
-      run: echo "This workflow is disabled. Use quick-test.yml instead."
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v2
+      - name: Instantiate environment
+        run: julia --project=@. -e 'using Pkg; Pkg.instantiate()'
+      - name: Run tests
+        run: julia --project=@. -e 'using Pkg; Pkg.test()'

@@ -96,7 +96,7 @@ function create_atomic_system(lattice_constant_or_vectors::Union{Float64, Matrix
     
     # Convert types_and_coords to Bohr if needed (assume Angstrom input)
     types_and_coords_bohr = copy(types_and_coords)
-    types_and_coords_bohr[:, 2:4] .= angstrom_to_bohr(types_and_coords_bohr[:, 2:4])
+    types_and_coords_bohr[:, 2:4] .= to_bohr(types_and_coords_bohr[:, 2:4])
     
     # Create atomic system
     atomic_system = AtomicSystem(lattice, species_names, types_and_coords_bohr,

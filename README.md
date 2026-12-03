@@ -261,16 +261,15 @@ lda_xc_potential(density::Float64)
 
 ## Testing
 
-Run the test suite:
+Run the full test suite with the standard Julia test protocol:
 
 ```bash
-julia --project test/test_phase1.jl
-julia --project test/test_input.jl
+julia --project=@. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
 ```
 
-Or run all tests:
+Or directly:
 ```bash
-julia --project -e 'include("test/test_phase1.jl"); include("test/test_input.jl")'
+julia --project=@. test/runtests.jl
 ```
 
 ## Performance Considerations

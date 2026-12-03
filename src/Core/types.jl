@@ -7,6 +7,17 @@ module Types
 using LinearAlgebra
 using ..Constants: π, twopi, ATOMIC_NUMBERS, get_atomic_number
 
+export AbstractBasis, AbstractPotential, AbstractSystem
+export Lattice, SimpleCubic, FCC
+export AtomicSpecies, Atom, AtomicSystem
+export Wavefunction, KohnShamStates
+export UniformElectronGas
+export PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal
+export KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem
+export cartesian_to_fractional, fractional_to_cartesian
+export total_nuclear_charge, total_electrons
+export get_atom_positions, get_fractional_positions
+
 # Abstract types for dispatch
 abstract type AbstractBasis end
 abstract type AbstractPotential end
@@ -191,13 +202,13 @@ end
     - eigenvalues: Eigenvalues for all bands
 """
 struct KohnShamStates
-    wavefunctions::Vector{Wavefunction}
+    wavefunctions::Vector{Union{Nothing, Wavefunction}}
     n_bands::Int
     fermi_energy::Float64
     eigenvalues::Vector{Float64}
     
     function KohnShamStates(n_bands::Int)
-        wavefunctions = Vector{Wavefunction}(undef, n_bands)
+        wavefunctions = Vector{Union{Nothing, Wavefunction}}(nothing, n_bands)
         eigenvalues = zeros(Float64, n_bands)
         new(wavefunctions, n_bands, 0.0, eigenvalues)
     end
@@ -288,6 +299,10 @@ struct ElectronDensity
         data = zeros(Float64, grid_size)
         new(data, grid_size)
     end
+    
+    function ElectronDensity(grid_size::Tuple{Int, Int, Int}, data::Array{Float64, 3})
+        new(data, grid_size)
+    end
 end
 
 """
@@ -303,6 +318,10 @@ struct ElectronDensityReciprocal
     
     function ElectronDensityReciprocal(grid_size::Tuple{Int, Int, Int})
         data = zeros(ComplexF64, grid_size)
+        new(data, grid_size)
+    end
+    
+    function ElectronDensityReciprocal(grid_size::Tuple{Int, Int, Int}, data::Array{ComplexF64, 3})
         new(data, grid_size)
     end
 end

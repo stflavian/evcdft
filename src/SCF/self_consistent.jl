@@ -13,8 +13,11 @@ using ..Types: DFTSystem, Lattice, PlaneWaveBasis, ElectronDensity,
 using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forward, fft_backward
 using ..XCFunctionals: compute_lda_xc
 
-# Export the main function
+# Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
+export initialize_density, compute_density, compute_total_energy
+export linear_mixing, kerker_mixing, apply_mixing
+export scf_iteration!, check_convergence
 
 """
     Mix two densities using linear mixing.

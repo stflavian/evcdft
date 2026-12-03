@@ -19,6 +19,7 @@ using ..Units
 
 # Export the main types and functions
 export HSDNode, parse_hsd_file, parse_hsd_string
+export tokenize, get_node, get_value, print_node
 
 """
     Token types for the HSD lexer.
@@ -513,9 +514,9 @@ function get_value(node::HSDNode)
     # Handle unit conversion
     if node.units == "Angstrom" || node.units == "angstrom"
         if value isa Real
-            return angstrom_to_bohr(value)
+            return to_bohr(value)
         elseif value isa Vector
-            return angstrom_to_bohr(value)
+            return to_bohr(value)
         end
     elseif node.units == "Bohr" || node.units == "bohr"
         # Already in Bohr, no conversion needed
@@ -525,15 +526,15 @@ function get_value(node::HSDNode)
         return value
     elseif node.units == "eV"
         if value isa Real
-            return ev_to_hartree(value)
+            return to_hartree(value)
         elseif value isa Vector
-            return ev_to_hartree(value)
+            return to_hartree(value)
         end
     elseif node.units == "nm" || node.units == "nanometer"
         if value isa Real
-            return angstrom_to_bohr(10.0 * value)  # 1 nm = 10 Å
+            return to_bohr(10.0 * value)  # 1 nm = 10 Å
         elseif value isa Vector
-            return angstrom_to_bohr(10.0 .* value)
+            return to_bohr(10.0 .* value)
         end
     end
     

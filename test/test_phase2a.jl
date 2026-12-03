@@ -14,12 +14,8 @@ Run with: julia --project test/test_phase2a.jl
 using Test
 using LinearAlgebra
 
-# Include the main module
-push!(LOAD_PATH, joinpath(@__DIR__, ".."))
-include(joinpath(@__DIR__, "..", "src", "EVC_DFT.jl"))
-
-# Use the module
-using .EVC_DFT
+# Use the package (loaded by the test runner or the active environment)
+using EVC_DFT
 using EVC_DFT.Constants
 using EVC_DFT.Types
 
