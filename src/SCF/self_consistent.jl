@@ -12,10 +12,36 @@ using ..Types: DFTSystem, Lattice, PlaneWaveBasis, ElectronDensity,
                 ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters
 using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forward, fft_backward
 using ..XCFunctionals: compute_lda_xc
+using ..PBE: compute_pbe_xc
 using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
                            valence_electron_count
 using ..Ewald: ion_ion_energy
 using ..KohnSham: solve_kohn_sham, store_states!
+
+"""
+    Pseudopotential parameter family matching the XC functional of a
+    system ("PBE" GTH parameters for PBE calculations, "PADE" for LDA).
+"""
+function pp_functional(system::DFTSystem)
+    if system.xc_functional in ("PBE", "GGA-PBE")
+        return "PBE"
+    end
+    return "PADE"
+end
+
+"""
+    Exchange-correlation energy and potential for a system, dispatched
+    on its xc_functional field. Returns (energy, potential).
+"""
+function compute_xc(system::DFTSystem)
+    if system.xc_functional in ("PBE", "GGA-PBE")
+        return compute_pbe_xc(system.density, system.basis)
+    elseif lowercase(system.xc_functional) in ("lda-pz", "lda", "pz")
+        return compute_lda_xc(system.density, system.lattice.volume)
+    end
+    error("Unsupported XC functional: $(system.xc_functional) " *
+          "(supported: LDA-PZ, PBE)")
+end
 
 # Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
@@ -169,7 +195,7 @@ function compute_total_energy(system::DFTSystem)
     hartree_energy = compute_hartree_energy(system.density.data, hartree_potential, volume)
     
     # XC energy
-    xc_energy, xc_potential = compute_lda_xc(system.density, volume)
+    xc_energy, xc_potential = compute_xc(system)
     
     # Total energy (simplified - missing kinetic energy)
     total_energy = hartree_energy + xc_energy
@@ -238,17 +264,18 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     v_nl = nothing
     n_electrons = system.electrons
     if system.atomic_system !== nothing
-        build_external_potential!(system)
-        v_nl = nonlocal_matrix(system)
-        n_electrons = valence_electron_count(system)
+        pp_func = pp_functional(system)
+        build_external_potential!(system; functional=pp_func)
+        v_nl = nonlocal_matrix(system; functional=pp_func)
+        n_electrons = valence_electron_count(system; functional=pp_func)
     end
     
     # Compute Hartree potential from the current density
     hartree_potential = compute_hartree_potential(system.density, system.basis)
     system.potential.hartree .= hartree_potential
     
-    # Compute XC potential (LDA)
-    xc_energy, xc_potential = compute_lda_xc(system.density, volume)
+    # Compute XC energy and potential (LDA or PBE)
+    xc_energy, xc_potential = compute_xc(system)
     system.potential.exchange .= xc_potential
     system.potential.correlation .= 0.0
     
@@ -296,7 +323,8 @@ end
 function run_scf!(system::DFTSystem, params::SCFParameters)
     # Ion-ion (Ewald) energy is static: compute it once. For jellium it
     # stays zero (the uniform background is already part of the model).
-    system.energies.ion_ion = ion_ion_energy(system)
+    system.energies.ion_ion = ion_ion_energy(system;
+                                            functional=pp_functional(system))
     
     # Initialize density
     initialize_uniform_density(system)
