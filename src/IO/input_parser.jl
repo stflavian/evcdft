@@ -9,6 +9,7 @@ module InputParser
 
 using ..Types: Lattice, DFTSystem, SCFParameters, PlaneWaveBasis, AtomicSystem
 using ..HSDParser: HSDNode, parse_hsd_file, parse_hsd_string, get_node, get_value
+using ..SelfConsistent: self_consistent_field
 using ..EVC_DFT: create_uniform_electron_gas, jellium_total_energy
 using ..Constants
 using ..Units
@@ -153,9 +154,9 @@ function extract_lattice_vectors(node::HSDNode)::Dict{String, Any}
         
         # Handle unit conversion if specified on the parent
         if units == "Angstrom" || units == "angstrom"
-            vec1 = vec1 .* angstrom_to_bohr
-            vec2 = vec2 .* angstrom_to_bohr
-            vec3 = vec3 .* angstrom_to_bohr
+            vec1 = angstrom_to_bohr(vec1)
+            vec2 = angstrom_to_bohr(vec2)
+            vec3 = angstrom_to_bohr(vec3)
         end
         
         config["a1"] = vec1
@@ -223,6 +224,9 @@ function extract_type_names(node::HSDNode)::Vector{String}
             val = get_value(child)
             if val isa String
                 push!(names, val)
+            elseif val isa Bool && val
+                # Unquoted bare species names are stored as boolean flags
+                push!(names, key)
             end
         end
         return names
@@ -239,7 +243,7 @@ end
     Returns:
     - Matrix of type indices and coordinates (N_atoms x 4)
 """
-function extract_types_and_coordinates(node::HSDNode, units::String)::Matrix{Float64}
+function extract_types_and_coordinates(node::HSDNode, units::Union{Nothing, String})::Matrix{Float64}
     n_atoms = length(node.children)
     result = zeros(Float64, n_atoms, 4)
     
@@ -256,7 +260,7 @@ function extract_types_and_coordinates(node::HSDNode, units::String)::Matrix{Flo
     
     # Convert coordinates from units to Bohr if needed
     if units == "Angstrom" || units == "angstrom"
-        result[:, 2:4] .*= angstrom_to_bohr
+        result[:, 2:4] .= angstrom_to_bohr(result[:, 2:4])
     end
     
     return result
@@ -633,7 +637,7 @@ function print_summary(result::DFTSystem, config::InputConfig)
     
     # Energy output
     total_ha = result.energies.total
-    total_ev = total_ha * hartree_to_ev
+    total_ev = hartree_to_ev(total_ha)
     
     println("Total Energy:                   ", lpad(string(round(total_ha; digits=10)), 18), " H  ", lpad(string(round(total_ev; digits=6)), 18), " eV")
     println("Hartree Energy:                ", lpad(string(round(result.energies.hartree; digits=10)), 18), " H")

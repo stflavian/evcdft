@@ -150,7 +150,7 @@ end
     Compute the Hartree potential from electron density using FFT.
     
     The Hartree potential satisfies Poisson's equation: ∇²V_H = -4πρ
-    In reciprocal space: V_H(G) = -4πρ(G) / |G|²
+    In reciprocal space: V_H(G) = +4πρ(G) / |G|²
     
     Args:
     - density: Electron density in real space
@@ -181,7 +181,7 @@ function compute_hartree_potential(density::ElectronDensity, basis::PlaneWaveBas
         # Handle G=0 term (uniform background charge)
         # For a neutral system, ρ(G=0) = 0, so V_H(G=0) = 0
         if g2 > 1e-12  # Avoid division by zero
-            potential_recip[i, j, k] = -4π * density_recip[i, j, k] / g2
+            potential_recip[i, j, k] = 4π * density_recip[i, j, k] / g2
         else
             potential_recip[i, j, k] = 0.0
         end
