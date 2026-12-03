@@ -14,6 +14,7 @@ using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forwar
 using ..XCFunctionals: compute_lda_xc
 using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
                            valence_electron_count
+using ..Ewald: ion_ion_energy
 using ..KohnSham: solve_kohn_sham, store_states!
 
 # Export the main functions
@@ -277,7 +278,7 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     # Total energy
     system.energies.total = system.energies.kinetic + system.energies.hartree +
                             system.energies.exchange + system.energies.correlation +
-                            system.energies.external
+                            system.energies.external + system.energies.ion_ion
     
     return system.energies.total, solution.density
 end
@@ -293,6 +294,10 @@ end
     - system: Updated DFTSystem with converged density and energy
 """
 function run_scf!(system::DFTSystem, params::SCFParameters)
+    # Ion-ion (Ewald) energy is static: compute it once. For jellium it
+    # stays zero (the uniform background is already part of the model).
+    system.energies.ion_ion = ion_ion_energy(system)
+    
     # Initialize density
     initialize_uniform_density(system)
     

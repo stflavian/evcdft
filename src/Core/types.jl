@@ -364,6 +364,8 @@ end
     - exchange: Exchange energy
     - correlation: Correlation energy
     - external: External energy (e.g., ion-electron)
+    - ion_ion: Ion-ion (Ewald) energy, including the GTH consistency
+      correction; zero for jellium
     - total: Total energy
 """
 mutable struct EnergyComponents
@@ -372,10 +374,11 @@ mutable struct EnergyComponents
     exchange::Float64
     correlation::Float64
     external::Float64
+    ion_ion::Float64
     total::Float64
     
     function EnergyComponents()
-        new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     end
 end
 
