@@ -18,7 +18,9 @@ Fourier space (plane waves e^{iG.r}/sqrt(Omega)):
     with x = (G r_loc)^2.
 
 Nonlocal part: a sum over angular momentum channels l of separable
-projectors with Gaussian radial functions
+projectors with Gaussian radial functions. The bundled CP2K database
+uses l = 0, 1, 2, 3 (the f channel, l = 3, always with a single
+projector)
 
     p_i^l(r) = sqrt(2) r^(l+2(i-1)) exp(-r^2/(2 r_l^2)) /
                (r_l^(l+(4i-1)/2) sqrt(Gamma(l+(4i-1)/2)))
@@ -28,8 +30,10 @@ Eqs. 7-15). The angular dependence is handled through real cartesian
 harmonics, so that summing over the 2l+1 components of each channel is
 equivalent to the usual sum over spherical harmonics.
 
-The parameters are read from `gth_pseudopotentials.dat`, a subset of the
-CP2K GTH_POTENTIALS database (see the file header for provenance).
+The parameters are read from `gth_pseudopotentials.dat`, which contains
+the complete PADE and PBE sections of the CP2K GTH_POTENTIALS database,
+verbatim (elements H through Rn and the actinides; Fr and Ra are not
+provided upstream).
 
 Convention: the G = 0 component of the local potential is dropped, which
 is exact for charge-neutral unit cells (it cancels against the G = 0
@@ -189,7 +193,8 @@ end
 """
     Radial part p_i^l(G) of the Fourier transformed projectors
     (HGH Eqs. 7-15), Hartree. Only the cases present in the bundled
-    database (l <= 2, i <= 3) are implemented.
+    database (l <= 3, i <= 3, with l = 3 restricted to i = 1) are
+    implemented.
 """
 function projector_radial_G(l::Int, i::Int, g::Float64, r_l::Float64,
                             volume::Float64)::Float64
@@ -218,6 +223,10 @@ function projector_radial_G(l::Int, i::Int, g::Float64, r_l::Float64,
         elseif i == 2
             return 16 * sqrt(2r_l^7 / 105) * p54 * g^2 * (7 - x) / 3 * gauss
         end
+    elseif l == 3
+        if i == 1
+            return 16 * sqrt(r_l^9 / 105) * p54 * g^3 * gauss
+        end
     end
     error("GTH projector Fourier transform not implemented for l=$l, i=$i")
 end
@@ -228,10 +237,13 @@ end
 n_cartesian(l::Int) = 2l + 1
 
 """
-    Evaluate the 2l+1 real cartesian harmonics for the direction
+    Evaluate the 2l+1 real angular harmonics for the direction
     (gx, gy, gz), normalized such that
     sum_alpha A_l,alpha(g) A_l,alpha(g') = (2l+1)/(4 pi) P_l(g.g').
-    Only l <= 2 is implemented.
+    l <= 2 uses cartesian harmonics, l = 3 uses real spherical
+    harmonics; both satisfy the same addition theorem, which is all
+    the rotationally-invariant Kleinman-Bylander form requires.
+    Only l <= 3 is implemented.
 """
 function cartesian_harmonics(l::Int, gx::Float64, gy::Float64, gz::Float64)
     if l == 0
@@ -249,6 +261,19 @@ function cartesian_harmonics(l::Int, gx::Float64, gy::Float64, gz::Float64)
             sqrt(15 / 4π) * gy * gz / g2,
             sqrt(15 / 16π) * (gx^2 - gy^2) / g2,
             sqrt(15 / 4π) * gx * gy / g2,
+        ]
+    elseif l == 3
+        g2 = gx^2 + gy^2 + gz^2
+        g2 > 0 || return zeros(7)
+        g3 = g2 * sqrt(g2)
+        return [
+            sqrt(35 / 32π) * gx * (gx^2 - 3gy^2) / g3,
+            sqrt(105 / 4π) * gx * gy * gz / g3,
+            sqrt(21 / 32π) * gy * (5gz^2 - g2) / g3,
+            sqrt(7 / 16π) * gz * (5gz^2 - 3g2) / g3,
+            sqrt(21 / 32π) * gx * (5gz^2 - g2) / g3,
+            sqrt(105 / 16π) * gz * (gx^2 - gy^2) / g3,
+            sqrt(35 / 32π) * gy * (3gx^2 - gy^2) / g3,
         ]
     end
     error("Cartesian harmonics not implemented for l=$l")
