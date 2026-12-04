@@ -42,6 +42,13 @@ GGA (PBE) calculations for two classes of systems:
   GTH-PBE parameter sets automatically
 - **SCF loop**: density mixing, energy/density convergence criteria,
   energy decomposition printing
+- **Matrix-free LOBPCG eigensolver** (Knyazev): block preconditioned CG
+  with GEMM-based subspace orthonormalization, for bases far beyond the
+  reach of the dense diagonalization
+- **Parallel execution**: Julia-threaded band and grid kernels, aligned
+  BLAS threading, and an optional CUDA GPU backend for the LOBPCG
+  eigensolver (package extension; loads automatically when CUDA.jl is
+  installed and a device is present)
 - **Validated physics**: local pseudopotential and projector forms match the
   DFTK reference values for Si GTH-LDA to machine precision; the jellium SCF
   reproduces the exact analytic plane-wave solution; H, Si, and GaAs
@@ -199,7 +206,7 @@ input files.
 | `Options` | Calculation parameters | ❌ No (defaults are used) |
 | `Options.EnergyCutoff` | Plane wave cutoff (Hartree) | ❌ No (default: 10.0) |
 | `Options.FFTGrid` | FFT grid size (tuple) | ❌ No (default: (16,16,16)) |
-| `Options.SCF` | SCF parameters (`Eigensolver = "Dense"` or `"LOBPCG"`) | ❌ No |
+| `Options.SCF` | SCF parameters (`Eigensolver = "Dense"` or `"LOBPCG"`, `Device = "Auto"`, `"CPU"` or `"GPU"`) | ❌ No |
 | `Driver` | Calculation type (`"Jellium"` or `"Atomic"`) | ❌ No |
 
 ### Supported Units
@@ -220,6 +227,38 @@ input files.
 - `examples/atomic_gaas.hsd` - GaAs zincblende with GTH pseudopotentials
 - `examples/atomic_h_pbe.hsd` - H atom GGA-PBE calculation
 - `examples/jellium_example.jl` - Programmatic jellium usage
+
+## Execution Backends and Threading
+
+Every run prints a backend key in the output header, e.g.
+
+```
+Backend: CPU (sapphirerapids, Julia threads: 5, BLAS threads: 5, FFTW threads: 1)
+```
+
+which states the device (GPU or CPU) and the number of threads used on
+CPU. The device is selected with `Device = Auto | CPU | GPU` in the
+`Options.SCF` block (or the `device` keyword of `SCFParameters`):
+
+- **CPU (default)**: Julia threads parallelize the band and grid
+  kernels, BLAS threads are aligned with the Julia thread count, and
+  FFTW stays single-threaded by design (the transforms are parallelized
+  across bands instead, which avoids oversubscription). Set the thread
+  count before starting Julia:
+
+```bash
+julia --threads 5 --project=@. input.jl     # or: JULIA_NUM_THREADS=5 julia ...
+```
+
+- **GPU**: with CUDA.jl installed (`Pkg.add("CUDA")`) and a functional
+  CUDA device, `Device = GPU` runs the LOBPCG eigensolver resident on
+  the device: coefficients, the effective potential, the FFT
+  transforms (CUFFT) and the Kleinman-Bylander projectors stay in
+  device memory, with only the small Ritz problems solved on the host.
+  The extension loads automatically; without a device the run falls
+  back to CPU with a warning. The GPU path is verified at the
+  load/compile level only (no CUDA hardware in CI) and should be
+  considered experimental. The dense eigensolver is CPU-only.
 
 ## Project Structure
 
@@ -377,13 +416,10 @@ Continuous integration runs the suite on Julia 1.10 and 1.11
 
 - **Gamma point only**: no k-point sampling yet, so band structures and
   converged total energies for periodic materials are not available
-- **No ion-ion energy**: the Ewald (Madelung) term is not yet implemented;
-  total energies of atomic systems are offset by this missing constant
-  (eigenvalues and densities are unaffected)
-- **CPU, single-threaded**: no GPU or distributed parallelism yet; the
-  default dense eigensolver is limited to a few thousand G-vectors, and
-  the LOBPCG path (Eigensolver = "LOBPCG") scales to supercells of
-  dozens of atoms
+- **CPU/GPU threading**: the LOBPCG path uses Julia threads and BLAS
+  threads on CPU and an optional experimental CUDA backend for the
+  eigensolver (see above); grid assembly and the dense eigensolver are
+  CPU-only, and there is no distributed (MPI) parallelism yet
 - **Spin-unpolarized, unpolarized-baseline PBE**: no spin polarization;
   meta-GGA and hybrid functionals are not available
 

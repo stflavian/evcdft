@@ -7,7 +7,14 @@ authors = ["stflavian <your.email@example.com>"]
 FFTW = "7a1cc6ca-52ef-59f5-83cd-3a7055c09341"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 
+[weakdeps]
+CUDA = "052768ef-5323-5732-b1f3-cd15771f4ae6"
+
+[extensions]
+EVCCUDAExt = "CUDA"
+
 [compat]
+CUDA = "5"
 FFTW = "1"
 LinearAlgebra = "1"
 julia = "1.8"
