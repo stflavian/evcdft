@@ -53,7 +53,23 @@ using EVC_DFT.Constants: π
         @test load_gth("H", "PBE").rloc ≈ 0.2
 
         @test_throws ErrorException load_gth("Xx")
-        @test_throws ErrorException load_gth("U", "PBE")
+        @test_throws ErrorException load_gth("Fr", "PBE")
+        @test_throws ErrorException load_gth("Ra", "PADE")
+
+        # Extended database: representative 3d, 5d, 4f and 5f elements
+        fe = load_gth("Fe")
+        @test fe.z_val == 16
+        @test length(fe.channels) == 3
+        w = load_gth("W")
+        @test w.z_val == 14
+        @test [first(c) for c in w.channels] == [0, 1, 2]
+        ce = load_gth("Ce", "PBE")
+        @test ce.z_val == 12
+        @test [first(c) for c in ce.channels] == [0, 1, 2, 3]
+        @test size(ce.channels[end][3]) == (1, 1)
+        u = load_gth("U", "PBE")
+        @test u.z_val == 14
+        @test [first(c) for c in u.channels] == [0, 1, 2, 3]
     end
 
     @testset "Local Part Fourier Transform" begin
@@ -71,7 +87,7 @@ using EVC_DFT.Constants: π
 
     @testset "Cartesian Harmonics Addition Theorem" begin
         dirs = [(0.3, -0.7, 0.2), (-1.0, 0.4, 0.9), (0.1, 0.2, 3.0)]
-        for l in 0:2
+        for l in 0:3
             for (g1, g2) in ((dirs[1], dirs[2]), (dirs[1], dirs[3]))
                 n1 = sqrt(sum(abs2, g1))
                 n2 = sqrt(sum(abs2, g2))
@@ -80,12 +96,15 @@ using EVC_DFT.Constants: π
                 cosθ = dot(collect(g1), collect(g2)) / (n1 * n2)
                 legendre = l == 0 ? 1.0 :
                            l == 1 ? cosθ :
-                           (3cosθ^2 - 1) / 2
+                           l == 2 ? (3cosθ^2 - 1) / 2 :
+                           (5cosθ^3 - 3cosθ) / 2
                 @test dot(A1, A2) ≈ (2l + 1) / (4π) * legendre atol = 1e-12
             end
         end
         @test Pseudopotentials.cartesian_harmonics(1, 0.0, 0.0, 0.0) == zeros(3)
         @test Pseudopotentials.cartesian_harmonics(2, 0.0, 0.0, 0.0) == zeros(5)
+        @test length(Pseudopotentials.cartesian_harmonics(3, 0.1, 0.2, 0.3)) == 7
+        @test Pseudopotentials.cartesian_harmonics(3, 0.0, 0.0, 0.0) == zeros(7)
     end
 
     @testset "Projector Fourier Transform (analytic vs numeric)" begin
@@ -121,7 +140,10 @@ using EVC_DFT.Constants: π
                              (1, 1, 1, (1.0, 0.5, 0.2)),
                              (1, 2, 2, (0.8, 0.6, 1.5)),
                              (2, 1, 1, (0.9, 0.4, 1.3)),
-                             (2, 1, 4, (0.9, 0.4, 1.3))]
+                             (2, 1, 4, (0.9, 0.4, 1.3)),
+                             (3, 1, 1, (1.0, 0.5, 0.2)),
+                             (3, 1, 4, (0.8, 0.6, 1.5)),
+                             (3, 1, 7, (0.9, 0.4, 1.3))]
             g = sqrt(sum(abs2, G))
             analytic = (-1im)^l * Pseudopotentials.projector_radial_G(l, i, g, r_l, volume) *
                        Pseudopotentials.cartesian_harmonics(l, G...)[α]
@@ -149,6 +171,12 @@ using EVC_DFT.Constants: π
             @test Pseudopotentials.projector_radial_G(0, 1, g, r0, 1.0) ≈ refs[1] rtol = 1e-12
             @test Pseudopotentials.projector_radial_G(0, 2, g, r0, 1.0) ≈ refs[2] rtol = 1e-12
         end
+        for (g2, ref) in [(0.01, 12.666281142268161),
+                         (0.1, 12.430208137727789),
+                         (1.0, 10.249557409656868)]
+            g = sqrt(g2)
+            @test Pseudopotentials.projector_radial_G(0, 3, g, r0, 1.0) ≈ ref rtol = 1e-12
+        end
         for (g2, refs) in [(0.01, (0.3149163627204332, 0.5320561298294422)),
                            (0.1, (0.9853983576555614, 1.657814585041487)),
                            (0.3, (1.667197861646941, 2.778424038171201)),
@@ -159,6 +187,12 @@ using EVC_DFT.Constants: π
             # The i = 2 reference agrees to ~1e-9 (rounding in the upstream
             # reference), so use a slightly looser tolerance there.
             @test Pseudopotentials.projector_radial_G(1, 2, g, r1, 1.0) ≈ refs[2] rtol = 1e-8
+        end
+        for (g2, ref) in [(0.01, 0.7482799478933317),
+                         (0.1, 2.321676914155303),
+                         (1.0, 6.053770711942623)]
+            g = sqrt(g2)
+            @test Pseudopotentials.projector_radial_G(1, 3, g, r1, 1.0) ≈ ref rtol = 1e-12
         end
     end
 
@@ -229,6 +263,17 @@ using EVC_DFT.Constants: π
                          AtomicSystem(lattice, ["Ga", "As"], gaas_coords))
         @test valence_electron_count(gaas) == 13 + 5
         @test nonlocal_matrix(gaas) !== nothing
+
+        # A 4f element exercises the l = 3 projectors in the KB matrix
+        ce_coords = zeros(Float64, 1, 4)
+        ce_coords[1, 1] = 1.0
+        ce_coords[1, 2:4] .= 4.0
+        ce = DFTSystem(lattice, basis,
+                       AtomicSystem(lattice, ["Ce"], ce_coords))
+        vnl_ce = nonlocal_matrix(ce; functional="PBE")
+        @test vnl_ce !== nothing
+        @test vnl_ce == vnl_ce'
+        @test valence_electron_count(ce; functional="PBE") == 12
     end
 
     @testset "H Atom SCF" begin

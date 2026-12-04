@@ -18,8 +18,8 @@ GGA (PBE) calculations for two classes of systems:
 
 - **Uniform electron gas (jellium)** with a uniform compensating background
 - **Periodic atomic systems** at the Gamma point, using GTH/HGH separable
-  dual-space Gaussian pseudopotentials (parameters bundled from the CP2K
-  database, PADE and PBE sets, H through Kr)
+  dual-space Gaussian pseudopotentials (the complete PADE and PBE sections
+  of the CP2K database, elements H through Rn plus the actinides)
 
 ## Features
 
@@ -238,7 +238,7 @@ evc_dft/
 │   │   ├── xc_functionals.jl # LDA (Perdew-Zunger) XC functionals
 │   │   ├── gga_pbe.jl      # GGA (PBE) XC functional
 │   │   ├── pseudopotentials.jl # GTH/HGH pseudopotentials
-│   │   └── gth_pseudopotentials.dat # CP2K GTH parameter subset (H-Kr)
+│   │   └── gth_pseudopotentials.dat # CP2K GTH parameters (all elements)
 │   ├── SCF/
 │   │   ├── kohn_sham.jl      # Kohn-Sham solver (Hamiltonian, occupations, density)
 │   │   └── self_consistent.jl # SCF loop
@@ -326,9 +326,11 @@ nonlocal_matrix(system)
 valence_electron_count(system)
 ```
 
-Bundled parameter sets: CP2K `GTH_POTENTIALS` subset for H through Kr
-(PADE and PBE). `Geometry.TypeNames` entries must match one of these
-elements.
+Bundled parameter sets: the complete PADE and PBE sections of CP2K's
+`GTH_POTENTIALS` (elements H through Rn and the actinides; Fr and Ra are
+absent upstream). `Geometry.TypeNames` entries must match one of these
+elements. Channels up to l = 3 (f projectors, used by lanthanides and
+actinides) are supported.
 
 ### Exchange-Correlation Functionals
 
