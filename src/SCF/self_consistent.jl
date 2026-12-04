@@ -14,7 +14,7 @@ using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forwar
 using ..XCFunctionals: compute_lda_xc
 using ..PBE: compute_pbe_xc
 using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
-                           valence_electron_count
+                           nonlocal_operators, valence_electron_count
 using ..Ewald: ion_ion_energy
 using ..KohnSham: solve_kohn_sham, store_states!
 
@@ -262,11 +262,16 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     # Ionic (pseudopotential) external potential and electron count.
     # For jellium the external potential stays zero.
     v_nl = nothing
+    nlo = nothing
     n_electrons = system.electrons
     if system.atomic_system !== nothing
         pp_func = pp_functional(system)
         build_external_potential!(system; functional=pp_func)
-        v_nl = nonlocal_matrix(system; functional=pp_func)
+        if params.eigensolver == "lobpcg"
+            nlo = nonlocal_operators(system; functional=pp_func)
+        else
+            v_nl = nonlocal_matrix(system; functional=pp_func)
+        end
         n_electrons = valence_electron_count(system; functional=pp_func)
     end
     
@@ -284,9 +289,15 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     v_eff = system.potential.hartree .+ system.potential.exchange .+
             system.potential.external
     
-    # Solve the Kohn-Sham eigenproblem
+    # Solve the Kohn-Sham eigenproblem. For the iterative solver the
+    # coefficient matrix of the previous iteration is the initial guess.
+    coeff_guess = system.states === nothing ? nothing :
+                  system.states.coefficients
     solution = solve_kohn_sham(system, v_eff, v_nl;
-                               n_electrons=n_electrons)
+                               n_electrons=n_electrons,
+                               eigensolver=params.eigensolver,
+                               nlo=nlo,
+                               coeff_guess=coeff_guess)
     
     # Store the Kohn-Sham states for atomic systems
     if system.states !== nothing

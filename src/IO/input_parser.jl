@@ -455,7 +455,8 @@ function build_scf_parameters(config::InputConfig)::SCFParameters
         energy_tolerance = get(scf_config, "EnergyTolerance", 1e-6),
         density_tolerance = get(scf_config, "DensityTolerance", 1e-6),
         mixing_parameter = get(scf_config, "MixingParameter", 0.5),
-        mixing_type = get(scf_config, "Mixing", "Linear")
+        mixing_type = get(scf_config, "Mixing", "Linear"),
+        eigensolver = get(scf_config, "Eigensolver", "Dense")
     )
 end
 

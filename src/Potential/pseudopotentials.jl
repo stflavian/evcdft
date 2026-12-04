@@ -50,7 +50,8 @@ using ..Types: PlaneWaveBasis, DFTSystem
 using ..Constants: π
 
 export GTHPseudopotential, load_gth, gth_vloc_G, projector_G,
-       build_external_potential!, nonlocal_matrix, valence_electron_count
+       build_external_potential!, nonlocal_matrix, valence_electron_count,
+       nonlocal_operators, apply_nonlocal!
 
 """
     A GTH/HGH pseudopotential for one element and one XC functional.
@@ -371,15 +372,21 @@ function build_external_potential!(system::DFTSystem;
 end
 
 """
-    Nonlocal pseudopotential matrix over the basis G vectors:
+    Precomputed Kleinman-Bylander projector blocks for all atoms and
+    channels: a vector of (B, h) pairs, where B holds the plane-wave
+    matrix elements of the projectors of one atom and one angular
+    momentum channel,
 
-    V_nl[i,j] = sum_a sum_l sum_{k,k'} sum_alpha
-                <G_i|beta_{a,l,alpha,k}> h_{k k'}^l <beta_{a,l,alpha,k'}|G_j>
+        B[i, k, alpha] = <G_i|beta_{a,l,alpha,k}>
 
-    Returns a Hermitian n_g x n_g matrix, or nothing when the system has
-    no atoms or no nonlocal projectors (H, He, Li, Be are purely local).
+    and h is the symmetric coefficient matrix of that channel. Returns
+    nothing when the system has no atoms or no nonlocal projectors.
+
+    Args:
+    - system: DFTSystem
+    - functional: GTH parameter set ("PADE" or "PBE")
 """
-function nonlocal_matrix(system::DFTSystem; functional::String="PADE")
+function nonlocal_operators(system::DFTSystem; functional::String="PADE")
     (system.atomic_system === nothing || !(system.basis isa PlaneWaveBasis)) &&
         return nothing
     atomic = system.atomic_system
@@ -392,8 +399,7 @@ function nonlocal_matrix(system::DFTSystem; functional::String="PADE")
     gc = basis_g_vectors(basis)
     gnorm = [sqrt(gc[i, 1]^2 + gc[i, 2]^2 + gc[i, 3]^2) for i in 1:ng]
 
-    Vnl = zeros(ComplexF64, ng, ng)
-
+    blocks = Tuple{Array{ComplexF64, 3}, Matrix{Float64}}[]
     for atom in atomic.atoms
         pp = pps[atom.species_index]
         pos = atom.position
@@ -411,24 +417,54 @@ function nonlocal_matrix(system::DFTSystem; functional::String="PADE")
                     B[i, k, α] = (-1im)^l * p[k] * A[α] * phase
                 end
             end
-            for α in 1:ncomp
-                for k in 1:nproj, k2 in 1:nproj
-                    hkk2 = h[k, k2]
-                    hkk2 == 0 && continue
-                    bk2 = B[:, k2, α]
-                    @inbounds for i in 1:ng
-                        bik = B[i, k, α]
-                        bik == 0 && continue
-                        row = view(Vnl, i, :)
-                        @inbounds for j in 1:ng
-                            row[j] += hkk2 * bik * conj(bk2[j])
-                        end
-                    end
-                end
-            end
+            push!(blocks, (B, h))
         end
     end
+    return blocks
+end
 
+"""
+    Apply the nonlocal pseudopotential to a block of orbitals and
+    accumulate the result, without ever forming the dense n_g x n_g
+    matrix:
+
+        out += V_nl X = sum_a sum_l sum_alpha B^l_alpha h^l (B^l_alpha)' X
+
+    Args:
+    - out: Accumulator (n_g x n_bands); on entry it typically holds
+      (T + V_loc) X
+    - X: Input block (n_g x n_bands)
+    - nlo: Projector blocks from nonlocal_operators
+"""
+function apply_nonlocal!(out::AbstractMatrix{ComplexF64},
+                         X::AbstractMatrix{ComplexF64}, nlo)
+    for (B, h) in nlo
+        ncomp = size(B, 3)
+        for α in 1:ncomp
+            Bα = view(B, :, :, α)
+            mul!(out, Bα, h * (Bα' * X), 1.0, 1.0)
+        end
+    end
+    return out
+end
+
+"""
+    Nonlocal pseudopotential matrix over the basis G vectors:
+
+    V_nl[i,j] = sum_a sum_l sum_{k,k'} sum_alpha
+                <G_i|beta_{a,l,alpha,k}> h_{k k'}^l <beta_{a,l,alpha,k'}|G_j>
+
+    Returns a Hermitian n_g x n_g matrix, or nothing when the system has
+    no atoms or no nonlocal projectors (H, He, Li, Be are purely local).
+    Only practical for a few thousand G-vectors; the matrix-free
+    alternative is nonlocal_operators + apply_nonlocal!.
+"""
+function nonlocal_matrix(system::DFTSystem; functional::String="PADE")
+    nlo = nonlocal_operators(system; functional=functional)
+    nlo === nothing && return nothing
+    ng = system.basis.n_g
+    Vnl = zeros(ComplexF64, ng, ng)
+    apply_nonlocal!(Vnl, Matrix{ComplexF64}(I, ng, ng), nlo)
     return Hermitian((Vnl + Vnl') ./ 2)
 end
 

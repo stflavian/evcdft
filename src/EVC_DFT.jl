@@ -22,6 +22,7 @@ include("Potential/pseudopotentials.jl")
 include("Potential/ewald.jl")
 
 # Include SCF modules
+include("SCF/lobpcg.jl")
 include("SCF/kohn_sham.jl")
 include("SCF/self_consistent.jl")
 
@@ -218,6 +219,7 @@ export run_scf!, self_consistent_field
 export initialize_uniform_density
 export build_g_index_map, apply_hamiltonian, build_hamiltonian, solve_kohn_sham
 export compute_occupations, find_fermi_energy, compute_density_from_orbitals
+export lobpcg, apply_nonlocal!, nonlocal_operators
 export GTHPseudopotential, load_gth, gth_vloc_G
 export build_external_potential!, nonlocal_matrix, valence_electron_count
 export ewald_energy, psp_energy_correction, ion_ion_energy, default_ewald_eta
