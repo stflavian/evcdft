@@ -11,6 +11,7 @@ using ..Types: Lattice, SimpleCubic, DFTSystem, SCFParameters, PlaneWaveBasis, A
 using ..HSDParser: HSDNode, parse_hsd_file, parse_hsd_string, get_node, get_value
 using ..SelfConsistent: self_consistent_field
 using ..EVC_DFT: create_uniform_electron_gas, jellium_total_energy
+using ..Execution: backend_key
 using ..Constants
 using ..Units
 
@@ -456,7 +457,8 @@ function build_scf_parameters(config::InputConfig)::SCFParameters
         density_tolerance = get(scf_config, "DensityTolerance", 1e-6),
         mixing_parameter = get(scf_config, "MixingParameter", 0.5),
         mixing_type = get(scf_config, "Mixing", "Linear"),
-        eigensolver = get(scf_config, "Eigensolver", "Dense")
+        eigensolver = get(scf_config, "Eigensolver", "Dense"),
+        device = get(scf_config, "Device", "Auto")
     )
 end
 
@@ -658,6 +660,7 @@ function print_summary(result::DFTSystem, config::InputConfig)
     total_ha = result.energies.total
     total_ev = to_ev(total_ha)
     
+    println("Backend:                       ", backend_key())
     println("Total Energy:                   ", lpad(string(round(total_ha; digits=10)), 18), " H  ", lpad(string(round(total_ev; digits=6)), 18), " eV")
     println("Hartree Energy:                ", lpad(string(round(result.energies.hartree; digits=10)), 18), " H")
     println("Ion-Ion (Ewald) Energy:        ", lpad(string(round(result.energies.ion_ion; digits=10)), 18), " H")

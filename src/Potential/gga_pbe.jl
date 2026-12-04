@@ -181,13 +181,19 @@ function compute_pbe_energy(density::ElectronDensity, basis::PlaneWaveBasis)
     volume = basis.lattice.volume
     n_grid = length(density.data)
     gx, gy, gz = grid_gradient(basis, density.data)
-    e = 0.0
-    for idx in eachindex(density.data)
-        n = density.data[idx]
-        g = sqrt(gx[idx]^2 + gy[idx]^2 + gz[idx]^2)
-        e += pbe_xc_density(n, g)
+    ntask = Threads.nthreads()
+    chunks = collect(Iterators.partition(1:n_grid, cld(n_grid, ntask)))
+    partial = zeros(length(chunks))
+    Threads.@threads for t in 1:length(chunks)
+        s = 0.0
+        for idx in chunks[t]
+            n = density.data[idx]
+            g = sqrt(gx[idx]^2 + gy[idx]^2 + gz[idx]^2)
+            s += pbe_xc_density(n, g)
+        end
+        partial[t] = s
     end
-    return e * volume / n_grid
+    return sum(partial) * volume / n_grid
 end
 
 """
@@ -206,7 +212,7 @@ function compute_pbe_potential(density::ElectronDensity,
 
     dfdn_grid = zeros(basis.fft_size)
     dfdg_grid = zeros(basis.fft_size)
-    for idx in eachindex(density.data)
+    Threads.@threads for idx in 1:length(density.data)
         n = density.data[idx]
         g = gmag[idx]
         hn = 1e-6 * max(n, 1e-10)

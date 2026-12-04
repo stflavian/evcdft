@@ -394,6 +394,9 @@ end
     - mixing_type: Type of mixing ("linear", "kerker", "pulay", "broyden")
     - eigensolver: Kohn-Sham eigensolver ("dense" LAPACK diagonalization
       or "lobpcg" matrix-free iterative)
+    - device: Execution device ("auto" = GPU when available,
+      "cpu" or "gpu" to force; a forced GPU without a functional CUDA
+      device falls back to CPU with a warning)
 """
 struct SCFParameters
     max_iter::Int
@@ -402,6 +405,7 @@ struct SCFParameters
     mixing_parameter::Float64
     mixing_type::String
     eigensolver::String
+    device::String
     
     function SCFParameters(;
         max_iter::Int = 100,
@@ -409,10 +413,11 @@ struct SCFParameters
         density_tolerance::Float64 = 1e-6,
         mixing_parameter::Float64 = 0.5,
         mixing_type::String = "linear",
-        eigensolver::String = "dense"
+        eigensolver::String = "dense",
+        device::String = "auto"
     )
         new(max_iter, energy_tolerance, density_tolerance, mixing_parameter,
-            mixing_type, lowercase(eigensolver))
+            mixing_type, lowercase(eigensolver), lowercase(device))
     end
 end
 

@@ -341,26 +341,26 @@ function build_external_potential!(system::DFTSystem;
 
     b1, b2, b3 = basis.lattice.b1, basis.lattice.b2, basis.lattice.b3
     vext_g = zeros(ComplexF64, nx, ny, nz)
-    li = LinearIndices((nx, ny, nz))
+    cis = CartesianIndices((nx, ny, nz))
+    atoms = atomic.atoms
+    frequencies = [[i <= n ÷ 2 + 1 ? i - 1 : i - 1 - n for i in 1:n]
+                   for n in (nx, ny, nz)]
 
-    for atom in atomic.atoms
-        pp = pps[atom.species_index]
-        pos = atom.position
-        for i in 1:nx
-            gi = i <= nx ÷ 2 + 1 ? i - 1 : i - 1 - nx
-            for j in 1:ny
-                gj = j <= ny ÷ 2 + 1 ? j - 1 : j - 1 - ny
-                for k in 1:nz
-                    gk = k <= nz ÷ 2 + 1 ? k - 1 : k - 1 - nz
-                    gcart = gi * b1 + gj * b2 + gk * b3
-                    g2 = gcart[1]^2 + gcart[2]^2 + gcart[3]^2
-                    g2 > 0 || continue
-                    vloc = gth_vloc_G(pp, g2, volume)
-                    phase = exp(-1im * dot(gcart, pos))
-                    vext_g[li[i, j, k]] += vloc * phase
-                end
-            end
+    Threads.@threads for idx in 1:(nx * ny * nz)
+        ci = cis[idx]
+        gi = frequencies[1][ci[1]]
+        gj = frequencies[2][ci[2]]
+        gk = frequencies[3][ci[3]]
+        gcart = gi * b1 + gj * b2 + gk * b3
+        g2 = gcart[1]^2 + gcart[2]^2 + gcart[3]^2
+        g2 > 0 || continue
+        acc = 0.0 + 0.0im
+        for atom in atoms
+            pp = pps[atom.species_index]
+            acc += gth_vloc_G(pp, g2, volume) *
+                   exp(-1im * dot(gcart, atom.position))
         end
+        vext_g[idx] = acc
     end
 
     # The stored grid values are (1/Omega) * V(G); the real-space

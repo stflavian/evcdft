@@ -38,6 +38,7 @@ using FFTW
 
 using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates
 using ..PlaneWave: fft_forward, fft_backward
+using ..Execution: fft3_forward, fft3_backward, to_device
 using ..Pseudopotentials: apply_nonlocal!
 using ..LOBPCG: lobpcg
 
@@ -115,21 +116,39 @@ end
 function apply_hamiltonian_block!(out::AbstractMatrix{ComplexF64},
                                   C::AbstractMatrix{ComplexF64},
                                   basis::PlaneWaveBasis,
-                                  v_eff::Array{Float64, 3},
-                                  gmap::Vector{Int},
+                                  v_eff::AbstractArray{Float64, 3},
+                                  gmap::AbstractVector{Int},
                                   nlo=nothing;
                                   psig=nothing, vpsi=nothing)
     nx, ny, nz = basis.fft_size
-    psig === nothing && (psig = zeros(ComplexF64, nx, ny, nz))
-    vpsi === nothing && (vpsi = zeros(ComplexF64, nx, ny, nz))
-    kinetic = basis.g2 ./ 2
-    for b in 1:size(C, 2)
-        fill!(psig, zero(ComplexF64))
-        psig[gmap] .= C[:, b]
-        vpsi .= FFTW.ifft(psig)
-        vpsi .*= v_eff
-        out[:, b] .= FFTW.fft(vpsi)[gmap]
-        out[:, b] .+= kinetic .* C[:, b]
+    kinetic = C isa Array ? basis.g2 ./ 2 : to_device(basis.g2 ./ 2)
+    n_bands = size(C, 2)
+    nthreads = Threads.nthreads()
+    if (nthreads == 1 || !(C isa Array)) && psig !== nothing && vpsi !== nothing
+        for b in 1:n_bands
+            fill!(psig, zero(ComplexF64))
+            psig[gmap] .= C[:, b]
+            vpsi .= fft3_backward(psig)
+            vpsi .*= v_eff
+            out[:, b] .= fft3_forward(vpsi)[gmap]
+            out[:, b] .+= kinetic .* C[:, b]
+        end
+    else
+        ntask = Threads.nthreads()
+        chunks = collect(Iterators.partition(1:n_bands, cld(n_bands, ntask)))
+        buffers = [(zeros(ComplexF64, nx, ny, nz), zeros(ComplexF64, nx, ny, nz))
+                   for _ in 1:length(chunks)]
+        Threads.@threads for t in 1:length(chunks)
+            psig_t, vpsi_t = buffers[t]
+            for b in chunks[t]
+                fill!(psig_t, zero(ComplexF64))
+                psig_t[gmap] .= C[:, b]
+                vpsi_t .= fft3_backward(psig_t)
+                vpsi_t .*= v_eff
+                out[:, b] .= fft3_forward(vpsi_t)[gmap]
+                out[:, b] .+= kinetic .* C[:, b]
+            end
+        end
     end
     if nlo !== nothing
         apply_nonlocal!(out, C, nlo)
@@ -242,14 +261,24 @@ function compute_density_from_orbitals(basis::PlaneWaveBasis,
     n_bands = size(coefficients, 2)
 
     density = zeros(Float64, nx, ny, nz)
-    psig = zeros(ComplexF64, nx, ny, nz)
 
-    for b in 1:n_bands
-        occupations[b] == 0.0 && continue
-        scatter_to_grid!(psig, coefficients[:, b], gmap)
-        psir = FFTW.ifft(psig)
-        psir .*= (ngrid / sqrt(volume))
-        density .+= occupations[b] .* abs2.(psir)
+    ntask = Threads.nthreads()
+    bands = [b for b in 1:n_bands if occupations[b] != 0.0]
+    chunks = collect(Iterators.partition(bands, cld(max(length(bands), 1), ntask)))
+    partials = [zeros(Float64, nx, ny, nz) for _ in 1:length(chunks)]
+    Threads.@threads for t in 1:length(chunks)
+        rho_t = partials[t]
+        psig = zeros(ComplexF64, nx, ny, nz)
+        for b in chunks[t]
+            fill!(psig, zero(ComplexF64))
+            scatter_to_grid!(psig, coefficients[:, b], gmap)
+            psir = fft3_backward(psig)
+            psir .*= (ngrid / sqrt(volume))
+            rho_t .+= occupations[b] .* abs2.(psir)
+        end
+    end
+    for rho_t in partials
+        density .+= rho_t
     end
 
     return density
@@ -293,7 +322,8 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
                            nlo=nothing,
                            coeff_guess::Union{Nothing, Matrix{ComplexF64}}=nothing,
                            lobpcg_tol::Float64=1e-8,
-                           lobpcg_maxiter::Int=200)
+                           lobpcg_maxiter::Int=200,
+                           device::String="cpu")
     basis = system.basis
     if !(basis isa PlaneWaveBasis)
         error("Kohn-Sham solver requires a plane wave basis")
@@ -312,7 +342,7 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
         eigenvalues, coefficients, info =
             solve_lobpcg(system, v_eff, nlo, gmap, n_bands; n_electrons,
                          coeff_guess, tol=lobpcg_tol,
-                         maxiter=lobpcg_maxiter)
+                         maxiter=lobpcg_maxiter, device=device)
     elseif lowercase(eigensolver) in ("dense", "lapack")
         H = build_hamiltonian(basis, v_eff, v_nl)
         eigenvalues, coefficients = eigen(H)
@@ -379,39 +409,55 @@ function solve_lobpcg(system::DFTSystem, v_eff::Array{Float64, 3},
                       nlo, gmap::Vector{Int}, n_bands::Int;
                       n_electrons::Int,
                       coeff_guess::Union{Nothing, Matrix{ComplexF64}},
-                      tol::Float64, maxiter::Int)
+                      tol::Float64, maxiter::Int,
+                      device::String="cpu")
     basis = system.basis
     ng = basis.n_g
     kinetic = basis.g2 ./ 2
+    on_gpu = device == "gpu"
 
-    psig = zeros(ComplexF64, basis.fft_size)
-    vpsi = zeros(ComplexF64, basis.fft_size)
+    # On the GPU the eigensolver runs resident on the device: potential,
+    # G-index map, projector blocks and buffers are CuArrays (no-ops on
+    # CPU, where to_device is the identity).
+    v_eff_d = on_gpu ? to_device(v_eff) : v_eff
+    gmap_d = on_gpu ? to_device(gmap) : gmap
+    nlo_d = (on_gpu && nlo !== nothing) ?
+            [(to_device(B), h) for (B, h) in nlo] : nlo
+
+    psig = on_gpu ? to_device(zeros(ComplexF64, basis.fft_size)) :
+                    zeros(ComplexF64, basis.fft_size)
+    vpsi = on_gpu ? to_device(zeros(ComplexF64, basis.fft_size)) :
+                    zeros(ComplexF64, basis.fft_size)
     function apply_A!(Y, X)
         fill!(Y, zero(ComplexF64))
-        apply_hamiltonian_block!(Y, X, basis, v_eff, gmap, nlo;
+        apply_hamiltonian_block!(Y, X, basis, v_eff_d, gmap_d, nlo_d;
                                  psig=psig, vpsi=vpsi)
     end
     function precondition!(W, R, λs)
         for j in 1:size(R, 2)
             denom = max.(kinetic .- λs[j], 0.15 * (1.0 + abs(λs[j])))
-            W[:, j] .= R[:, j] ./ denom
+            W[:, j] .= R[:, j] ./ (on_gpu ? to_device(denom) : denom)
         end
     end
 
     X0 = nothing
     if coeff_guess !== nothing && size(coeff_guess) == (ng, n_bands)
-        X0 = coeff_guess
+        X0 = on_gpu ? to_device(coeff_guess) : coeff_guess
     else
         X0 = zeros(ComplexF64, ng, n_bands)
         order = sortperm(basis.g2)
         for b in 1:n_bands
             X0[order[b], b] = 1.0
         end
+        X0 = on_gpu ? to_device(X0) : X0
     end
 
-    return lobpcg(apply_A!, ng, n_bands;
-                  precond=precondition!, X0=X0,
-                  tol=tol, maxiter=maxiter)
+    λ, X, info = lobpcg(apply_A!, ng, n_bands;
+                        precond=precondition!, X0=X0,
+                        tol=tol, maxiter=maxiter)
+    # Back on the host: everything after the eigensolver (density,
+    # occupations, energies) runs on CPU arrays.
+    return λ, Array(X), info
 end
 
 """

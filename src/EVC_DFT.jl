@@ -11,6 +11,7 @@ module EVC_DFT
 include("Core/constants.jl")
 include("Core/units.jl")
 include("Core/types.jl")
+include("Core/execution.jl")
 
 # Include basis modules
 include("Basis/plane_wave.jl")
@@ -31,6 +32,7 @@ include("IO/hsd_parser.jl")
 
 # Import types needed for helper functions
 # These need to be defined before including input_parser.jl and cli.jl
+using .Execution: backend_info, backend_key, configure_threads!
 using .Types: Lattice, SimpleCubic, PlaneWaveBasis, DFTSystem, ElectronDensity, 
                ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, AtomicSystem
 using .PlaneWave: PlaneWaveBasis
@@ -169,7 +171,9 @@ include("cli.jl")
 # Export commonly used types and functions
 using .Constants
 using .Units
+using .Execution: backend_info, backend_key, configure_threads!
 using .Types
+using .Execution
 using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem, AtomicSpecies, Atom, AtomicSystem, Wavefunction, KohnShamStates
 using .PlaneWave
 using .XCFunctionals
@@ -220,6 +224,7 @@ export initialize_uniform_density
 export build_g_index_map, apply_hamiltonian, build_hamiltonian, solve_kohn_sham
 export compute_occupations, find_fermi_energy, compute_density_from_orbitals
 export lobpcg, apply_nonlocal!, nonlocal_operators
+export backend_info, backend_key, configure_threads!
 export GTHPseudopotential, load_gth, gth_vloc_G
 export build_external_potential!, nonlocal_matrix, valence_electron_count
 export ewald_energy, psp_energy_correction, ion_ion_energy, default_ewald_eta

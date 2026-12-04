@@ -17,6 +17,7 @@ using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
                            nonlocal_operators, valence_electron_count
 using ..Ewald: ion_ion_energy
 using ..KohnSham: solve_kohn_sham, store_states!
+using ..Execution: backend_key, gpu_hook, configure_threads!
 
 """
     Pseudopotential parameter family matching the XC functional of a
@@ -42,6 +43,12 @@ function compute_xc(system::DFTSystem)
     error("Unsupported XC functional: $(system.xc_functional) " *
           "(supported: LDA-PZ, PBE)")
 end
+
+# Device and eigensolver resolved for the current run (the GPU path
+# switches the dense eigensolver to LOBPCG and scf_iteration! reads
+# these).
+const RESOLVED_DEVICE = Ref{String}("cpu")
+const RESOLVED_EIGENSOLVER = Ref{String}("dense")
 
 # Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
@@ -264,10 +271,11 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     v_nl = nothing
     nlo = nothing
     n_electrons = system.electrons
+    eigensolver = RESOLVED_EIGENSOLVER[]
     if system.atomic_system !== nothing
         pp_func = pp_functional(system)
         build_external_potential!(system; functional=pp_func)
-        if params.eigensolver == "lobpcg"
+        if eigensolver == "lobpcg"
             nlo = nonlocal_operators(system; functional=pp_func)
         else
             v_nl = nonlocal_matrix(system; functional=pp_func)
@@ -295,9 +303,10 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
                   system.states.coefficients
     solution = solve_kohn_sham(system, v_eff, v_nl;
                                n_electrons=n_electrons,
-                               eigensolver=params.eigensolver,
+                               eigensolver=eigensolver,
                                nlo=nlo,
-                               coeff_guess=coeff_guess)
+                               coeff_guess=coeff_guess,
+                               device=RESOLVED_DEVICE[])
     
     # Store the Kohn-Sham states for atomic systems
     if system.states !== nothing
@@ -332,6 +341,27 @@ end
     - system: Updated DFTSystem with converged density and energy
 """
 function run_scf!(system::DFTSystem, params::SCFParameters)
+    # Resolve the execution device and report it. BLAS and FFTW thread
+    # pools are aligned with the Julia thread count. The GPU executes
+    # the matrix-free eigensolver (dense is CPU-only).
+    configure_threads!(Threads.nthreads())
+    device = params.device
+    if device == "auto"
+        device = gpu_hook(nothing) === nothing ? "cpu" : "gpu"
+    elseif device == "gpu" && gpu_hook(nothing) === nothing
+        @warn "Device GPU requested but no functional CUDA device is " *
+              "available; running on CPU"
+        device = "cpu"
+    end
+    eigensolver = params.eigensolver
+    if device == "gpu" && eigensolver == "dense"
+        @warn "Dense eigensolver is CPU-only; using LOBPCG on the GPU"
+        eigensolver = "lobpcg"
+    end
+    RESOLVED_DEVICE[] = device
+    RESOLVED_EIGENSOLVER[] = eigensolver
+    println("Backend: ", backend_key())
+    
     # Ion-ion (Ewald) energy is static: compute it once. For jellium it
     # stays zero (the uniform background is already part of the model).
     system.energies.ion_ion = ion_ion_energy(system;
