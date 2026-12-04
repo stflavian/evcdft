@@ -199,7 +199,7 @@ input files.
 | `Options` | Calculation parameters | ❌ No (defaults are used) |
 | `Options.EnergyCutoff` | Plane wave cutoff (Hartree) | ❌ No (default: 10.0) |
 | `Options.FFTGrid` | FFT grid size (tuple) | ❌ No (default: (16,16,16)) |
-| `Options.SCF` | SCF convergence parameters | ❌ No |
+| `Options.SCF` | SCF parameters (`Eigensolver = "Dense"` or `"LOBPCG"`) | ❌ No |
 | `Driver` | Calculation type (`"Jellium"` or `"Atomic"`) | ❌ No |
 
 ### Supported Units
@@ -380,9 +380,10 @@ Continuous integration runs the suite on Julia 1.10 and 1.11
 - **No ion-ion energy**: the Ewald (Madelung) term is not yet implemented;
   total energies of atomic systems are offset by this missing constant
   (eigenvalues and densities are unaffected)
-- **Dense diagonalization**: the Kohn-Sham Hamiltonian is built and
-  diagonalized densely, limiting practical basis sizes to a few thousand
-  G-vectors
+- **CPU, single-threaded**: no GPU or distributed parallelism yet; the
+  default dense eigensolver is limited to a few thousand G-vectors, and
+  the LOBPCG path (Eigensolver = "LOBPCG") scales to supercells of
+  dozens of atoms
 - **Spin-unpolarized, unpolarized-baseline PBE**: no spin polarization;
   meta-GGA and hybrid functionals are not available
 

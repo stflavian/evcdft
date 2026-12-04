@@ -206,11 +206,12 @@ mutable struct KohnShamStates
     n_bands::Int
     fermi_energy::Float64
     eigenvalues::Vector{Float64}
+    coefficients::Union{Nothing, Matrix{ComplexF64}}
     
     function KohnShamStates(n_bands::Int)
         wavefunctions = Vector{Union{Nothing, Wavefunction}}(nothing, n_bands)
         eigenvalues = zeros(Float64, n_bands)
-        new(wavefunctions, n_bands, 0.0, eigenvalues)
+        new(wavefunctions, n_bands, 0.0, eigenvalues, nothing)
     end
 end
 
@@ -391,6 +392,8 @@ end
     - density_tolerance: Convergence tolerance for density (Bohr⁻³)
     - mixing_parameter: Mixing parameter for density mixing
     - mixing_type: Type of mixing ("linear", "kerker", "pulay", "broyden")
+    - eigensolver: Kohn-Sham eigensolver ("dense" LAPACK diagonalization
+      or "lobpcg" matrix-free iterative)
 """
 struct SCFParameters
     max_iter::Int
@@ -398,15 +401,18 @@ struct SCFParameters
     density_tolerance::Float64
     mixing_parameter::Float64
     mixing_type::String
+    eigensolver::String
     
     function SCFParameters(;
         max_iter::Int = 100,
         energy_tolerance::Float64 = 1e-6,
         density_tolerance::Float64 = 1e-6,
         mixing_parameter::Float64 = 0.5,
-        mixing_type::String = "linear"
+        mixing_type::String = "linear",
+        eigensolver::String = "dense"
     )
-        new(max_iter, energy_tolerance, density_tolerance, mixing_parameter, mixing_type)
+        new(max_iter, energy_tolerance, density_tolerance, mixing_parameter,
+            mixing_type, lowercase(eigensolver))
     end
 end
 

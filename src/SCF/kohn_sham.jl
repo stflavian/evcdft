@@ -38,10 +38,12 @@ using FFTW
 
 using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates
 using ..PlaneWave: fft_forward, fft_backward
+using ..Pseudopotentials: apply_nonlocal!
+using ..LOBPCG: lobpcg
 
-export build_g_index_map, apply_hamiltonian, build_hamiltonian,
-       solve_kohn_sham, compute_occupations, find_fermi_energy,
-       compute_density_from_orbitals
+export build_g_index_map, apply_hamiltonian, apply_hamiltonian_block!,
+       build_hamiltonian, solve_kohn_sham, compute_occupations,
+       find_fermi_energy, compute_density_from_orbitals
 
 """
     Linear indices into the FFT grid for each G vector of the basis.
@@ -93,6 +95,49 @@ function apply_hamiltonian(c::Vector{ComplexF64}, basis::PlaneWaveBasis,
 end
 
 """
+    Apply the Kohn-Sham Hamiltonian to a block of orbitals, in place.
+
+    H = T + V_eff (+ V_nl): for each column, scatter to the FFT grid,
+    multiply by the effective potential in real space, transform back,
+    add the kinetic diagonal, and finally apply the nonlocal
+    pseudopotential matrix-free via apply_nonlocal!. This is the
+    matrix-free inner product of an iterative eigensolver; it never
+    forms the dense Hamiltonian.
+
+    Args:
+    - out: Accumulated result (n_g x n_bands), must be zeroed by the
+      caller
+    - C: Input block (n_g x n_bands)
+    - basis, v_eff, gmap: as in apply_hamiltonian
+    - nlo: Projector blocks from nonlocal_operators (optional)
+    - psig, vpsi: preallocated FFT buffers
+"""
+function apply_hamiltonian_block!(out::AbstractMatrix{ComplexF64},
+                                  C::AbstractMatrix{ComplexF64},
+                                  basis::PlaneWaveBasis,
+                                  v_eff::Array{Float64, 3},
+                                  gmap::Vector{Int},
+                                  nlo=nothing;
+                                  psig=nothing, vpsi=nothing)
+    nx, ny, nz = basis.fft_size
+    psig === nothing && (psig = zeros(ComplexF64, nx, ny, nz))
+    vpsi === nothing && (vpsi = zeros(ComplexF64, nx, ny, nz))
+    kinetic = basis.g2 ./ 2
+    for b in 1:size(C, 2)
+        fill!(psig, zero(ComplexF64))
+        psig[gmap] .= C[:, b]
+        vpsi .= FFTW.ifft(psig)
+        vpsi .*= v_eff
+        out[:, b] .= FFTW.fft(vpsi)[gmap]
+        out[:, b] .+= kinetic .* C[:, b]
+    end
+    if nlo !== nothing
+        apply_nonlocal!(out, C, nlo)
+    end
+    return out
+end
+
+"""
     Build the dense Hermitian Hamiltonian matrix in the G-vector basis.
 
     Column j is obtained by applying the Hamiltonian to the j-th unit
@@ -130,7 +175,7 @@ function compute_occupations(eigenvalues::Vector{Float64}, n_electrons::Int,
 
     if temperature <= 0.0
         n_occ = div(n_electrons, 2)
-        if 2 * n_occ + (isodd(n_electrons) ? 1 : 0) > n_bands
+        if n_occ + (isodd(n_electrons) ? 1 : 0) > n_bands
             error("Basis too small: cannot accommodate $n_electrons electrons in $n_bands bands")
         end
         occupations[1:n_occ] .= 2.0
@@ -243,7 +288,12 @@ end
 """
 function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
                            v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing;
-                           n_electrons::Int=system.electrons)
+                           n_electrons::Int=system.electrons,
+                           eigensolver::String="dense",
+                           nlo=nothing,
+                           coeff_guess::Union{Nothing, Matrix{ComplexF64}}=nothing,
+                           lobpcg_tol::Float64=1e-8,
+                           lobpcg_maxiter::Int=200)
     basis = system.basis
     if !(basis isa PlaneWaveBasis)
         error("Kohn-Sham solver requires a plane wave basis")
@@ -253,8 +303,22 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
     end
 
     gmap = build_g_index_map(basis)
-    H = build_hamiltonian(basis, v_eff, v_nl)
-    eigenvalues, coefficients = eigen(H)
+
+    if eigensolver == "lobpcg"
+        n_occ = (n_electrons + 1) ÷ 2
+        n_extra = max(4, ceil(Int, 0.1 * n_occ))
+        system.temperature > 0 && (n_extra += 10)
+        n_bands = min(basis.n_g, n_occ + n_extra)
+        eigenvalues, coefficients, info =
+            solve_lobpcg(system, v_eff, nlo, gmap, n_bands; n_electrons,
+                         coeff_guess, tol=lobpcg_tol,
+                         maxiter=lobpcg_maxiter)
+    elseif lowercase(eigensolver) in ("dense", "lapack")
+        H = build_hamiltonian(basis, v_eff, v_nl)
+        eigenvalues, coefficients = eigen(H)
+    else
+        error("Unknown eigensolver: $eigensolver (supported: dense, lobpcg)")
+    end
 
     occupations, fermi = compute_occupations(eigenvalues, n_electrons,
                                              system.temperature)
@@ -264,7 +328,13 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
     ekin = kinetic_energy_sum(basis, coefficients, occupations)
 
     enl = 0.0
-    if v_nl !== nothing
+    if eigensolver == "lobpcg" && nlo !== nothing
+        vc = zeros(ComplexF64, size(coefficients))
+        apply_nonlocal!(vc, coefficients, nlo)
+        for b in 1:size(coefficients, 2)
+            enl += occupations[b] * real(dot(coefficients[:, b], vc[:, b]))
+        end
+    elseif v_nl !== nothing
         hpsi = v_nl * coefficients
         for b in 1:size(coefficients, 2)
             enl += occupations[b] * real(dot(coefficients[:, b], hpsi[:, b]))
@@ -294,6 +364,57 @@ function solve_kohn_sham(system::DFTSystem, v_eff::Array{Float64, 3},
 end
 
 """
+    Solve the lowest n_bands eigenpairs of H = T + V_eff + V_nl with
+    the matrix-free LOBPCG eigensolver.
+
+    The preconditioner is the standard plane-wave diagonal choice
+    1/(T - lambda), clamped from below; the initial guess is the
+    coefficient matrix of the previous SCF iteration when available
+    and of matching size, otherwise the lowest-kinetic-energy plane
+    waves.
+
+    Returns (eigenvalues, coefficients, info).
+"""
+function solve_lobpcg(system::DFTSystem, v_eff::Array{Float64, 3},
+                      nlo, gmap::Vector{Int}, n_bands::Int;
+                      n_electrons::Int,
+                      coeff_guess::Union{Nothing, Matrix{ComplexF64}},
+                      tol::Float64, maxiter::Int)
+    basis = system.basis
+    ng = basis.n_g
+    kinetic = basis.g2 ./ 2
+
+    psig = zeros(ComplexF64, basis.fft_size)
+    vpsi = zeros(ComplexF64, basis.fft_size)
+    function apply_A!(Y, X)
+        fill!(Y, zero(ComplexF64))
+        apply_hamiltonian_block!(Y, X, basis, v_eff, gmap, nlo;
+                                 psig=psig, vpsi=vpsi)
+    end
+    function precondition!(W, R, λs)
+        for j in 1:size(R, 2)
+            denom = max.(kinetic .- λs[j], 0.15 * (1.0 + abs(λs[j])))
+            W[:, j] .= R[:, j] ./ denom
+        end
+    end
+
+    X0 = nothing
+    if coeff_guess !== nothing && size(coeff_guess) == (ng, n_bands)
+        X0 = coeff_guess
+    else
+        X0 = zeros(ComplexF64, ng, n_bands)
+        order = sortperm(basis.g2)
+        for b in 1:n_bands
+            X0[order[b], b] = 1.0
+        end
+    end
+
+    return lobpcg(apply_A!, ng, n_bands;
+                  precond=precondition!, X0=X0,
+                  tol=tol, maxiter=maxiter)
+end
+
+"""
     Store the solution of solve_kohn_sham into a KohnShamStates object.
 """
 function store_states!(states::KohnShamStates, solution)
@@ -305,6 +426,7 @@ function store_states!(states::KohnShamStates, solution)
     end
     states.eigenvalues[1:n_store] = solution.eigenvalues[1:n_store]
     states.fermi_energy = solution.fermi_energy
+    states.coefficients = solution.coefficients
     return states
 end
 
