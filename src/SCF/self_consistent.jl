@@ -56,11 +56,53 @@ const RESOLVED_EIGENSOLVER = Ref{String}("dense")
 # LOBPCG initial guesses on k-point grids. Reset by run_scf!.
 const K_COEFF_CACHE = Ref{Any}(nothing)
 
+# Density-independent quantities hoisted out of the SCF loop: the ionic
+# external potential, the KB projector blocks (or the dense nonlocal
+# matrix, per k-point). They are built once per run_scf! call; a direct
+# scf_iteration! call builds them on demand.
+const CACHED_EXTERNAL = Ref{Bool}(false)
+const CACHED_NLO = Ref{Any}(nothing)
+const CACHED_V_NL = Ref{Any}(nothing)
+const CACHED_NLO_KS = Ref{Any}(nothing)
+const CACHED_V_NL_KS = Ref{Any}(nothing)
+
+"""
+    Build the density-independent external potential and nonlocal
+    operators for a run, filling the module caches. Returns the
+    pseudopotential parameter family used, or nothing for jellium.
+"""
+function build_invariants!(system::DFTSystem, eigensolver::String)
+    system.atomic_system === nothing && return nothing
+    pp_func = pp_functional(system)
+    build_external_potential!(system; functional=pp_func)
+    CACHED_EXTERNAL[] = true
+    if is_gamma_only(system)
+        if eigensolver == "lobpcg"
+            CACHED_NLO[] = nonlocal_operators(system; functional=pp_func)
+            CACHED_V_NL[] = nothing
+        else
+            CACHED_V_NL[] = nonlocal_matrix(system; functional=pp_func)
+            CACHED_NLO[] = nothing
+        end
+    elseif eigensolver == "lobpcg"
+        CACHED_NLO_KS[] = [nonlocal_operators_kpoint(system, k;
+                                 functional=pp_func) for k in system.kpoints]
+        CACHED_V_NL_KS[] = nothing
+    else
+        CACHED_V_NL_KS[] = [nonlocal_matrix_kpoint(system, k;
+                                functional=pp_func) for k in system.kpoints]
+        CACHED_NLO_KS[] = nothing
+    end
+    return pp_func
+end
+
 # Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
 export initialize_density, compute_density, compute_total_energy
 export linear_mixing, kerker_mixing, apply_mixing
+export pulay_mixing, pulay_reset!
 export scf_iteration!, check_convergence
+export last_scf_iterations
 
 """
     Mix two densities using linear mixing.
@@ -95,6 +137,83 @@ function kerker_mixing(density_new::Array{Float64, 3}, density_old::Array{Float6
 end
 
 """
+    History of the Pulay (DIIS) density mixing: the linearly mixed
+    input densities and their SCF residuals (F(rho) - rho).
+"""
+mutable struct PulayHistory
+    rhos::Vector{Vector{Float64}}
+    residuals::Vector{Vector{Float64}}
+end
+
+const PULAY_HISTORY = 8
+const PULAY_STATE = Ref{Any}(nothing)
+
+# Iterations used by the last run_scf! (0 before a run)
+const LAST_SCF_ITERATIONS = Ref{Int}(0)
+
+"""
+    Number of SCF iterations used by the last run_scf! call.
+"""
+last_scf_iterations() = LAST_SCF_ITERATIONS[]
+
+"""
+    Clear the Pulay mixing history (called at the start of every
+    run_scf!, since the history belongs to one SCF run).
+"""
+function pulay_reset!()
+    PULAY_STATE[] = nothing
+    return nothing
+end
+
+"""
+    Pulay (DIIS) density mixing.
+
+    Each SCF iteration stores the linearly mixed input density
+    rho_i = alpha*F(rho_in) + (1-alpha)*rho_in together with its SCF
+    residual r_i = F(rho_in) - rho_in. The next input density is the
+    linear combination sum_i c_i rho_i with sum(c) = 1 that minimizes
+    the residual norm sum_i c_i r_i, solved from the small m x m
+    Gram system (m the history length). This typically cuts the SCF
+    iteration count several-fold compared to plain linear mixing, at
+    the same converged result.
+
+    The history restarts when the residual norm degrades by more than
+    a factor of two (slope changes early in the run).
+"""
+function pulay_mixing(density_new::Array{Float64, 3},
+                      density_old::Array{Float64, 3}, alpha::Float64)
+    residual = vec(density_new .- density_old)
+    rho_mixed = vec(linear_mixing(density_new, density_old, alpha))
+
+    state = PULAY_STATE[]
+    if state === nothing || norm(residual) > 2 * norm(state.residuals[end])
+        state = PulayHistory([rho_mixed], [residual])
+    else
+        push!(state.rhos, rho_mixed)
+        push!(state.residuals, residual)
+        if length(state.rhos) > PULAY_HISTORY
+            popfirst!(state.rhos)
+            popfirst!(state.residuals)
+        end
+    end
+    PULAY_STATE[] = state
+
+    m = length(state.residuals)
+    next_rho = state.rhos[end]
+    if m > 1
+        B = [dot(a, b) for a in state.residuals, b in state.residuals]
+        regularizer = 1e-12 * tr(B) / m + 1e-300
+        A = [2 .* B + regularizer * I ones(m); ones(1, m) 0.0]
+        rhs = vcat(zeros(m), 1.0)
+        sol = A \ rhs
+        c = sol[1:m]
+        next_rho = sum(c[i] * state.rhos[i] for i in 1:m)
+    end
+
+    return reshape(next_rho, size(density_old))
+end
+
+"""
     Apply density mixing based on the mixing type.
     
     Args:
@@ -106,12 +225,11 @@ end
     - density_mixed: Mixed density
 """
 function apply_mixing(density_new::Array{Float64, 3}, density_old::Array{Float64, 3}, params::SCFParameters)
-    if params.mixing_type == "linear"
-        return linear_mixing(density_new, density_old, params.mixing_parameter)
-    elseif params.mixing_type == "kerker"
+    if lowercase(params.mixing_type) == "kerker"
         return kerker_mixing(density_new, density_old, params.mixing_parameter)
     else
-        # Default to linear mixing
+        # Default to linear mixing (pulay is handled by run_scf!,
+        # which owns the history state)
         return linear_mixing(density_new, density_old, params.mixing_parameter)
     end
 end
@@ -273,7 +391,10 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     end
     
     # Ionic (pseudopotential) external potential and electron count.
-    # For jellium the external potential stays zero.
+    # For jellium the external potential stays zero. The external
+    # potential and the nonlocal operators are density-independent;
+    # run_scf! builds them once, and a standalone call builds them
+    # through build_invariants!.
     v_nl = nothing
     nlo = nothing
     nlo_ks = nothing
@@ -282,19 +403,37 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     eigensolver = RESOLVED_EIGENSOLVER[]
     if system.atomic_system !== nothing
         pp_func = pp_functional(system)
-        build_external_potential!(system; functional=pp_func)
+        if !CACHED_EXTERNAL[]
+            build_external_potential!(system; functional=pp_func)
+        end
         if is_gamma_only(system)
             if eigensolver == "lobpcg"
-                nlo = nonlocal_operators(system; functional=pp_func)
+                nlo = CACHED_NLO[]
+                if nlo === nothing
+                    nlo = nonlocal_operators(system; functional=pp_func)
+                    CACHED_NLO[] = nlo
+                end
             else
-                v_nl = nonlocal_matrix(system; functional=pp_func)
+                v_nl = CACHED_V_NL[]
+                if v_nl === nothing
+                    v_nl = nonlocal_matrix(system; functional=pp_func)
+                    CACHED_V_NL[] = v_nl
+                end
             end
         elseif eigensolver == "lobpcg"
-            nlo_ks = [nonlocal_operators_kpoint(system, k; functional=pp_func)
-                      for k in system.kpoints]
+            nlo_ks = CACHED_NLO_KS[]
+            if nlo_ks === nothing
+                nlo_ks = [nonlocal_operators_kpoint(system, k;
+                             functional=pp_func) for k in system.kpoints]
+                CACHED_NLO_KS[] = nlo_ks
+            end
         else
-            v_nl_ks = [nonlocal_matrix_kpoint(system, k; functional=pp_func)
-                       for k in system.kpoints]
+            v_nl_ks = CACHED_V_NL_KS[]
+            if v_nl_ks === nothing
+                v_nl_ks = [nonlocal_matrix_kpoint(system, k;
+                            functional=pp_func) for k in system.kpoints]
+                CACHED_V_NL_KS[] = v_nl_ks
+            end
         end
         n_electrons = valence_electron_count(system; functional=pp_func)
     end
@@ -412,6 +551,12 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
     RESOLVED_DEVICE[] = device
     RESOLVED_EIGENSOLVER[] = eigensolver
     K_COEFF_CACHE[] = nothing
+    CACHED_EXTERNAL[] = false
+    CACHED_NLO[] = nothing
+    CACHED_V_NL[] = nothing
+    CACHED_NLO_KS[] = nothing
+    CACHED_V_NL_KS[] = nothing
+    pulay_reset!()
     println("Backend: ", backend_key())
     println("K-points: ", length(system.kpoints),
             length(system.kpoints) == 1 ? " (Gamma only)" : "")
@@ -420,6 +565,10 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
     # stays zero (the uniform background is already part of the model).
     system.energies.ion_ion = ion_ion_energy(system;
                                             functional=pp_functional(system))
+    
+    # The ionic external potential and the nonlocal operators are
+    # density-independent: build them once, outside the SCF loop.
+    build_invariants!(system, eigensolver)
     
     # Initialize density
     initialize_uniform_density(system)
@@ -437,6 +586,7 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
     
     # SCF loop
     for iteration in 1:params.max_iter
+        LAST_SCF_ITERATIONS[] = iteration
         # Store current density and energy
         old_density .= system.density.data
         old_energy = system.energies.total
@@ -444,8 +594,14 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
         # Run SCF iteration
         new_energy, new_density = scf_iteration!(system, params)
         
-        # Update density with mixing
-        system.density.data .= apply_mixing(new_density, old_density, params)
+        # Update density with mixing (Pulay keeps its own history,
+        # the others are memoryless)
+        if lowercase(params.mixing_type) == "pulay"
+            system.density.data .= pulay_mixing(new_density, old_density,
+                                                params.mixing_parameter)
+        else
+            system.density.data .= apply_mixing(new_density, old_density, params)
+        end
         system.energies.total = new_energy
         
         # Calculate differences for output

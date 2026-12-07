@@ -24,7 +24,7 @@ using LinearAlgebra
 using FFTW
 
 export backend_info, configure_threads!, gpu_hook, fft3_forward,
-       fft3_backward, to_device
+       fft3_backward, to_device, fft4_plan
 
 """
     Hook for GPU detection, extended by the CUDA package extension.
@@ -121,6 +121,36 @@ function fft3_backward end
 
 fft3_forward(a::Array{ComplexF64, 3}) = FFTW.fft(a)
 fft3_backward(a::Array{ComplexF64, 3}) = FFTW.ifft(a)
+
+"""
+    Cache of measured FFTW plans for batched 3D transforms: arrays of
+    shape (nx, ny, nz, nband) transformed along the first three
+    dimensions. Planning with FFTW_MEASURE is expensive, so each array
+    shape is planned once and reused with mul! by the hot kernels.
+"""
+const FFT4_PLAN_CACHE = Dict{Tuple{Bool, NTuple{4, Int}}, Any}()
+const FFT4_PLAN_LOCK = ReentrantLock()
+
+"""
+    Measured FFTW plan for a batched 3D transform of the given 4D
+    array shape (forward or inverse), cached across calls.
+"""
+function fft4_plan(size4::NTuple{4, Int}, forward::Bool)
+    key = (forward, size4)
+    return lock(FFT4_PLAN_LOCK) do
+        get!(FFT4_PLAN_CACHE, key) do
+            buf = Array{ComplexF64}(undef, size4)
+            if forward
+                FFTW.plan_fft(buf, (1, 2, 3); flags=FFTW.MEASURE)
+            else
+                FFTW.plan_ifft(buf, (1, 2, 3); flags=FFTW.MEASURE)
+            end
+        end
+    end
+end
+
+fft3_forward(a::Array{ComplexF64, 4}) = fft4_plan(size(a), true) * a
+fft3_backward(a::Array{ComplexF64, 4}) = fft4_plan(size(a), false) * a
 
 """
     Transfer an array to the active compute device. On CPU this is the

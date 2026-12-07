@@ -37,4 +37,5 @@ using EVC_DFT.Units
     include("test_lobpcg.jl")
     include("test_execution.jl")
     include("test_kpoints.jl")
+    include("test_perf_mixing.jl")
 end
