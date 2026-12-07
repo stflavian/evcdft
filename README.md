@@ -51,11 +51,11 @@ GGA (PBE) calculations for two classes of systems:
   installed and a device is present)
 - **Validated physics**: local pseudopotential and projector forms match the
   DFTK reference values for Si GTH-LDA to machine precision; the jellium SCF
-  reproduces the exact analytic plane-wave solution; H, Si, and GaAs
-  calculations are covered by the test suite
+  reproduces the exact analytic plane-wave solution; the k-point path is
+  validated against the analytic k-grid jellium solution and against
+  Gamma-supercell folding at machine precision
 
 ### Planned
-- Monkhorst-Pack k-point sampling (atomic systems are currently Gamma-only)
 - Forces and stress tensor
 - Spin polarization, hybrid functionals, GPU/MPI parallelization
 
@@ -207,6 +207,8 @@ input files.
 | `Options.EnergyCutoff` | Plane wave cutoff (Hartree) | ❌ No (default: 10.0) |
 | `Options.FFTGrid` | FFT grid size (tuple) | ❌ No (default: (16,16,16)) |
 | `Options.SCF` | SCF parameters (`Eigensolver = "Dense"` or `"LOBPCG"`, `Device = "Auto"`, `"CPU"` or `"GPU"`) | ❌ No |
+| `Options.KPointsGrid` | Brillouin-zone sampling `(n1, n2, n3)` or isotropic `n` (default: Gamma only) | ❌ No |
+| `Options.KPointsMode` | Grid placement: `"MP"` (Monkhorst-Pack, default) or `"Gamma"` (Gamma-centered) | ❌ No |
 | `Driver` | Calculation type (`"Jellium"` or `"Atomic"`) | ❌ No |
 
 ### Supported Units
@@ -259,6 +261,48 @@ julia --threads 5 --project=@. input.jl     # or: JULIA_NUM_THREADS=5 julia ...
   back to CPU with a warning. The GPU path is verified at the
   load/compile level only (no CUDA hardware in CI) and should be
   considered experimental. The dense eigensolver is CPU-only.
+
+## K-Point Sampling
+
+Periodic systems are sampled over the Brillouin zone with Monkhorst-Pack
+grids (Monkhorst and Pack, PRB 13, 5188 (1976)) or Gamma-centered grids.
+Each k-point carries its own plane-wave set `|G+k|^2/2 <= Ecut` built from
+the same FFT grid, the Kleinman-Bylander projectors are evaluated at the
+shifted waves `G+k`, and occupations share one Fermi level over the
+weighted eigenvalue set. Without `KPointsGrid` the calculation stays at
+the Gamma point, bit-for-bit identical to earlier versions.
+
+```hsd
+Geometry = {
+    LatticeVectors {
+        5.13  5.13  0.0
+        5.13  0.0   5.13
+        0.0   5.13  5.13
+    }
+    TypeNames = Si
+    TypesAndCoordinates [Bohr] =
+        1  0.0   0.0   0.0
+        1  1.28  1.28  1.28
+}
+Hamiltonian = DFT { XCFunctional = "LDA-PZ" }
+Options = {
+    EnergyCutoff = 10.0
+    KPointsGrid = 4          # isotropic 4x4x4 grid (or a 3-tuple)
+    KPointsMode = MP         # Monkhorst-Pack (default); Gamma for centered
+}
+```
+
+The programmatic API is `monkhorst_pack((n1, n2, n3), basis; centered)`
+(returns `KPoint`s, stored in `system.kpoints`), and the output header
+reports the number of k-points. The k-point path supports both the dense
+and the LOBPCG eigensolver; per-k coefficient matrices are reused as
+LOBPCG initial guesses across SCF iterations.
+
+The implementation is validated against two exact references: the
+analytic plane-wave solution of the electron gas on a k-grid, and the
+folding equivalence between a Gamma-point 2x2x2 supercell and the
+Gamma-centered 2x2x2 grid of the small cell (total energies agree to
+machine precision up to the size factor).
 
 ## Project Structure
 
@@ -414,8 +458,10 @@ Continuous integration runs the suite on Julia 1.10 and 1.11
 
 ## Current Limitations
 
-- **Gamma point only**: no k-point sampling yet, so band structures and
-  converged total energies for periodic materials are not available
+- **Full Brillouin-zone grids, no symmetry reduction**: Monkhorst-Pack and
+  Gamma-centered k-point grids are sampled in full (no point-group reduction),
+  so large grids cost the full number of k-points; band structures along
+  high-symmetry paths are not yet available
 - **CPU/GPU threading**: the LOBPCG path uses Julia threads and BLAS
   threads on CPU and an optional experimental CUDA backend for the
   eigensolver (see above); grid assembly and the dense eigensolver are

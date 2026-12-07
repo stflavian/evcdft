@@ -46,12 +46,13 @@ module Pseudopotentials
 using LinearAlgebra
 using FFTW
 
-using ..Types: PlaneWaveBasis, DFTSystem
+using ..Types: PlaneWaveBasis, DFTSystem, KPoint
 using ..Constants: π
 
 export GTHPseudopotential, load_gth, gth_vloc_G, projector_G,
        build_external_potential!, nonlocal_matrix, valence_electron_count,
        nonlocal_operators, apply_nonlocal!
+export nonlocal_operators_kpoint, nonlocal_matrix_kpoint
 
 """
     A GTH/HGH pseudopotential for one element and one XC functional.
@@ -463,6 +464,83 @@ function nonlocal_matrix(system::DFTSystem; functional::String="PADE")
     nlo = nonlocal_operators(system; functional=functional)
     nlo === nothing && return nothing
     ng = system.basis.n_g
+    Vnl = zeros(ComplexF64, ng, ng)
+    apply_nonlocal!(Vnl, Matrix{ComplexF64}(I, ng, ng), nlo)
+    return Hermitian((Vnl + Vnl') ./ 2)
+end
+
+"""
+    Kleinman-Bylander projector blocks at a k-point.
+
+    Same construction as nonlocal_operators, but the projectors are
+    evaluated at the shifted plane waves G+k: the radial part at
+    |G+k|, the cartesian harmonic in the direction of G+k, and the
+    structural phase exp(-i(G+k).R_a). Rows run over the k-point's own
+    plane-wave set. Returns nothing when the system has no nonlocal
+    projectors.
+
+    Args:
+    - system: DFTSystem with an AtomicSystem
+    - kpoint: KPoint (its plane-wave set defines the rows)
+    - functional: GTH parameter set ("PADE" or "PBE")
+"""
+function nonlocal_operators_kpoint(system::DFTSystem, kpoint::KPoint;
+                                    functional::String="PADE")
+    (system.atomic_system === nothing || !(system.basis isa PlaneWaveBasis)) &&
+        return nothing
+    atomic = system.atomic_system
+    pps = [load_gth(name, functional) for name in atomic.species_names]
+    any(pp -> !isempty(pp.channels), pps) || return nothing
+
+    lattice = system.basis.lattice
+    volume = lattice.volume
+    kcart = kpoint.coordinate[1] * lattice.b1 +
+            kpoint.coordinate[2] * lattice.b2 +
+            kpoint.coordinate[3] * lattice.b3
+    ng = kpoint.n_g
+
+    blocks = Tuple{Array{ComplexF64, 3}, Matrix{Float64}}[]
+    for atom in atomic.atoms
+        pp = pps[atom.species_index]
+        pos = atom.position
+        for (l, r_l, h) in pp.channels
+            nproj = size(h, 1)
+            nproj == 0 && continue
+            ncomp = n_cartesian(l)
+            B = Array{ComplexF64, 3}(undef, ng, nproj, ncomp)
+            for i in 1:ng
+                g = kpoint.g_indices[i]
+                gx = g[1] * lattice.b1[1] + g[2] * lattice.b2[1] +
+                     g[3] * lattice.b3[1] + kcart[1]
+                gy = g[1] * lattice.b1[2] + g[2] * lattice.b2[2] +
+                     g[3] * lattice.b3[2] + kcart[2]
+                gz = g[1] * lattice.b1[3] + g[2] * lattice.b2[3] +
+                     g[3] * lattice.b3[3] + kcart[3]
+                gnorm = sqrt(gx^2 + gy^2 + gz^2)
+                p = [projector_radial_G(l, kk, gnorm, r_l, volume)
+                     for kk in 1:nproj]
+                A = cartesian_harmonics(l, gx, gy, gz)
+                phase = exp(-1im * (gx * pos[1] + gy * pos[2] + gz * pos[3]))
+                for kk in 1:nproj, α in 1:ncomp
+                    B[i, kk, α] = (-1im)^l * p[kk] * A[α] * phase
+                end
+            end
+            push!(blocks, (B, h))
+        end
+    end
+    return blocks
+end
+
+"""
+    Dense nonlocal pseudopotential matrix at a k-point, the k-point
+    analogue of nonlocal_matrix. Returns a Hermitian n_g(k) x n_g(k)
+    matrix or nothing.
+"""
+function nonlocal_matrix_kpoint(system::DFTSystem, kpoint::KPoint;
+                                 functional::String="PADE")
+    nlo = nonlocal_operators_kpoint(system, kpoint; functional=functional)
+    nlo === nothing && return nothing
+    ng = kpoint.n_g
     Vnl = zeros(ComplexF64, ng, ng)
     apply_nonlocal!(Vnl, Matrix{ComplexF64}(I, ng, ng), nlo)
     return Hermitian((Vnl + Vnl') ./ 2)

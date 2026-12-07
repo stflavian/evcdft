@@ -36,7 +36,8 @@ module KohnSham
 using LinearAlgebra
 using FFTW
 
-using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates
+using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates,
+               KPoint
 using ..PlaneWave: fft_forward, fft_backward
 using ..Execution: fft3_forward, fft3_backward, to_device
 using ..Pseudopotentials: apply_nonlocal!
@@ -45,6 +46,9 @@ using ..LOBPCG: lobpcg
 export build_g_index_map, apply_hamiltonian, apply_hamiltonian_block!,
        build_hamiltonian, solve_kohn_sham, compute_occupations,
        find_fermi_energy, compute_density_from_orbitals
+export build_hamiltonian_kpoint, solve_kohn_sham_kpoints,
+       compute_occupations_kpoints, find_fermi_energy_kpoints,
+       is_gamma_only, solve_lobpcg
 
 """
     Linear indices into the FFT grid for each G vector of the basis.
@@ -119,9 +123,14 @@ function apply_hamiltonian_block!(out::AbstractMatrix{ComplexF64},
                                   v_eff::AbstractArray{Float64, 3},
                                   gmap::AbstractVector{Int},
                                   nlo=nothing;
+                                  kinetic::Union{Nothing, AbstractVector{Float64}}=nothing,
                                   psig=nothing, vpsi=nothing)
     nx, ny, nz = basis.fft_size
-    kinetic = C isa Array ? basis.g2 ./ 2 : to_device(basis.g2 ./ 2)
+    if kinetic === nothing
+        kinetic = C isa Array ? basis.g2 ./ 2 : to_device(basis.g2 ./ 2)
+    elseif !(C isa Array)
+        kinetic = to_device(kinetic)
+    end
     n_bands = size(C, 2)
     nthreads = Threads.nthreads()
     if (nthreads == 1 || !(C isa Array)) && psig !== nothing && vpsi !== nothing
@@ -410,10 +419,11 @@ function solve_lobpcg(system::DFTSystem, v_eff::Array{Float64, 3},
                       n_electrons::Int,
                       coeff_guess::Union{Nothing, Matrix{ComplexF64}},
                       tol::Float64, maxiter::Int,
-                      device::String="cpu")
+                      device::String="cpu",
+                      kinetic::Union{Nothing, Vector{Float64}}=nothing)
     basis = system.basis
-    ng = basis.n_g
-    kinetic = basis.g2 ./ 2
+    ng = length(gmap)
+    kinetic = kinetic === nothing ? basis.g2 ./ 2 : kinetic
     on_gpu = device == "gpu"
 
     # On the GPU the eigensolver runs resident on the device: potential,
@@ -431,7 +441,7 @@ function solve_lobpcg(system::DFTSystem, v_eff::Array{Float64, 3},
     function apply_A!(Y, X)
         fill!(Y, zero(ComplexF64))
         apply_hamiltonian_block!(Y, X, basis, v_eff_d, gmap_d, nlo_d;
-                                 psig=psig, vpsi=vpsi)
+                                 kinetic=kinetic, psig=psig, vpsi=vpsi)
     end
     function precondition!(W, R, λs)
         for j in 1:size(R, 2)
@@ -445,7 +455,7 @@ function solve_lobpcg(system::DFTSystem, v_eff::Array{Float64, 3},
         X0 = on_gpu ? to_device(coeff_guess) : coeff_guess
     else
         X0 = zeros(ComplexF64, ng, n_bands)
-        order = sortperm(basis.g2)
+        order = sortperm(kinetic)
         for b in 1:n_bands
             X0[order[b], b] = 1.0
         end
@@ -474,6 +484,268 @@ function store_states!(states::KohnShamStates, solution)
     states.fermi_energy = solution.fermi_energy
     states.coefficients = solution.coefficients
     return states
+end
+
+"""
+    True when the system samples only the Gamma point (the default),
+    in which case the single-point solver path is exact.
+"""
+function is_gamma_only(system::DFTSystem)::Bool
+    return length(system.kpoints) == 1 &&
+           all(iszero, system.kpoints[1].coordinate)
+end
+
+"""
+    Dense Hermitian Hamiltonian H(k) = |G+k|^2/2 + V_eff + V_nl(k) in
+    the plane-wave set of a k-point.
+
+    Same construction as build_hamiltonian, with the k-point kinetic
+    energies and G-index map. Practical for a few thousand plane
+    waves per k-point.
+"""
+function build_hamiltonian_kpoint(kpoint::KPoint, v_eff::Array{Float64, 3},
+                                   v_nl::Union{Nothing, Hermitian{ComplexF64, Matrix{ComplexF64}}}=nothing;
+                                   psig_buffer=nothing)
+    n = kpoint.n_g
+    gmap = kpoint.gmap
+    kinetic = kpoint.kinetic
+    H = zeros(ComplexF64, n, n)
+    psig = psig_buffer === nothing ? zeros(ComplexF64, size(v_eff)) : psig_buffer
+    nx, ny, nz = size(v_eff)
+    li = LinearIndices((nx, ny, nz))
+    for j in 1:n
+        fill!(psig, zero(ComplexF64))
+        psig[gmap] .= [i == j ? 1.0 : 0.0 for i in 1:n]
+        vpsi = FFTW.ifft(psig)
+        vpsi .*= v_eff
+        out = FFTW.fft(vpsi)
+        H[:, j] .= out[gmap]
+        H[:, j] .+= kinetic .* (1:n .== j)
+    end
+    if v_nl !== nothing
+        H .+= v_nl
+    end
+    return Hermitian((H + H') ./ 2)
+end
+
+"""
+    Occupations and Fermi energy over a Brillouin-zone sample.
+
+    The occupation convention matches the Gamma-point solver: a fully
+    occupied band carries 2 electrons (spin up and down), so the
+    electron count is sum_k w_k sum_b f_bk with f in [0, 2]. For
+    temperature <= 0 the filling is exact: the (k, band) eigenvalues
+    are filled in ascending order until the electron count is reached,
+    with the last level split fractionally when the count lands inside
+    a weight step. For temperature > 0 a common Fermi level is located
+    by bisection over the weighted eigenvalue set.
+
+    Returns (occupations per k-point, Fermi energy).
+"""
+function compute_occupations_kpoints(eigenvalues::Vector{Vector{Float64}},
+                                     weights::Vector{Float64},
+                                     n_electrons::Int,
+                                     temperature::Float64=0.0)
+    n_k = length(eigenvalues)
+    n_k == length(weights) ||
+        error("K-point count mismatch: $(length(weights)) weights for $n_k k-points")
+    occupations = [zeros(Float64, length(ev)) for ev in eigenvalues]
+
+    if temperature <= 0.0
+        pairs = sortperm(vcat(eigenvalues...))
+        flat = vcat(eigenvalues...)
+        flat_k = vcat([[ik for _ in ev] for (ik, ev) in enumerate(eigenvalues)]...)
+        flat_b = vcat([[b for b in eachindex(ev)] for ev in eigenvalues]...)
+        filled = 0.0
+        fermi = isempty(flat) ? 0.0 : flat[pairs[1]]
+        for p in pairs
+            w = weights[flat_k[p]]
+            if filled + 2.0 * w <= n_electrons
+                occupations[flat_k[p]][flat_b[p]] = 2.0
+                filled += 2.0 * w
+                fermi = flat[p]
+                filled >= n_electrons - 1e-12 && break
+            else
+                remaining = n_electrons - filled
+                occupations[flat_k[p]][flat_b[p]] = remaining / w
+                fermi = flat[p]
+                filled = n_electrons
+                break
+            end
+        end
+        filled < n_electrons - 1e-12 &&
+            error("Basis too small: cannot accommodate $n_electrons " *
+                  "electrons in the k-point sample")
+        return occupations, fermi
+    end
+
+    fermi = find_fermi_energy_kpoints(eigenvalues, weights, n_electrons,
+                                     temperature)
+    for ik in 1:n_k
+        for b in eachindex(eigenvalues[ik])
+            occupations[ik][b] =
+                2.0 / (1.0 + exp((eigenvalues[ik][b] - fermi) / temperature))
+        end
+    end
+    return occupations, fermi
+end
+
+"""
+    Common Fermi level of a k-point sample under Fermi-Dirac smearing,
+    located by bisection such that the weighted occupations sum to the
+    electron count.
+"""
+function find_fermi_energy_kpoints(eigenvalues::Vector{Vector{Float64}},
+                                   weights::Vector{Float64},
+                                   n_electrons::Int, temperature::Float64)
+    margin = 20.0 * temperature + 1.0
+    lo = minimum(minimum.(eigenvalues)) - margin
+    hi = maximum(maximum.(eigenvalues)) + margin
+
+    for _ in 1:200
+        mid = (lo + hi) / 2
+        n_filled = 0.0
+        for ik in eachindex(eigenvalues)
+            for e in eigenvalues[ik]
+                n_filled += weights[ik] *
+                            2.0 / (1.0 + exp((e - mid) / temperature))
+            end
+        end
+        if n_filled > n_electrons
+            hi = mid
+        else
+            lo = mid
+        end
+    end
+
+    return (lo + hi) / 2
+end
+
+"""
+    Solve the Kohn-Sham eigenproblem over a k-point sample.
+
+    For each k-point the eigenproblem H(k) = |G+k|^2/2 + V_eff +
+    V_nl(k) is solved in that k-point's plane-wave set (dense or
+    matrix-free LOBPCG), a common set of occupations over the weighted
+    eigenvalue set is determined, and the density and band energies
+    are accumulated with the zone weights:
+
+        rho(r) = sum_k w_k sum_b f_bk |psi_bk(r)|^2
+
+    The real-space orbital of band (k, b) is e^{ik.r} times the
+    lattice-periodic part that lives on the FFT grid; the density only
+    needs the periodic part because |e^{ik.r}| = 1.
+
+    Args:
+    - system: DFTSystem (basis and temperature are used)
+    - v_eff: Effective potential on the real-space FFT grid (Hartree)
+    - kpoints: K-point sample (weights sum to 1)
+    - v_nl_ks: Dense nonlocal Hamiltonians per k-point (dense solver)
+    - nlo_ks: Matrix-free projector blocks per k-point (LOBPCG)
+    - coeff_guesses: Per-k coefficient matrices of the previous SCF
+      iteration as LOBPCG initial guesses
+
+    Returns a NamedTuple with per-k vectors:
+    - eigenvalues, coefficients, occupations (per k-point)
+    - kpoints: The sampled k-points
+    - fermi_energy, kinetic_energy, nonlocal_energy (Hartree)
+    - density: Electron density on the FFT grid (Bohr^-3)
+"""
+function solve_kohn_sham_kpoints(system::DFTSystem, v_eff::Array{Float64, 3},
+                                 kpoints::Vector{KPoint};
+                                 v_nl_ks=nothing, nlo_ks=nothing,
+                                 n_electrons::Int=system.electrons,
+                                 eigensolver::String="dense",
+                                 coeff_guesses=nothing,
+                                 lobpcg_tol::Float64=1e-8,
+                                 lobpcg_maxiter::Int=200,
+                                 device::String="cpu")
+    basis = system.basis
+    if !(basis isa PlaneWaveBasis)
+        error("Kohn-Sham solver requires a plane wave basis")
+    end
+    n_electrons >= 0 || error("System has a negative electron count")
+    n_k = length(kpoints)
+    weights = [k.weight for k in kpoints]
+
+    n_occ = (n_electrons + 1) ÷ 2
+    n_extra = max(4, ceil(Int, 0.1 * n_occ))
+    system.temperature > 0 && (n_extra += 10)
+
+    eigenvalues = Vector{Vector{Float64}}(undef, n_k)
+    coefficients = Vector{Matrix{ComplexF64}}(undef, n_k)
+    infos = Vector{Any}(undef, n_k)
+    psig_buffer = zeros(ComplexF64, basis.fft_size)
+    for ik in 1:n_k
+        k = kpoints[ik]
+        n_bands = min(k.n_g, n_occ + n_extra)
+        if eigensolver == "lobpcg"
+            nlo_k = nlo_ks === nothing ? nothing : nlo_ks[ik]
+            guess = nothing
+            if coeff_guesses !== nothing && coeff_guesses[ik] !== nothing
+                guess = size(coeff_guesses[ik]) == (k.n_g, n_bands) ?
+                        coeff_guesses[ik] : nothing
+            end
+            eigenvalues[ik], coefficients[ik], infos[ik] =
+                solve_lobpcg(system, v_eff, nlo_k, k.gmap, n_bands;
+                             n_electrons=n_electrons,
+                             coeff_guess=guess, tol=lobpcg_tol,
+                             maxiter=lobpcg_maxiter, device=device,
+                             kinetic=k.kinetic)
+        elseif lowercase(eigensolver) in ("dense", "lapack")
+            v_nl_k = v_nl_ks === nothing ? nothing : v_nl_ks[ik]
+            H = build_hamiltonian_kpoint(k, v_eff, v_nl_k;
+                                          psig_buffer=psig_buffer)
+            ev, C = eigen(H)
+            eigenvalues[ik] = ev
+            coefficients[ik] = C
+            infos[ik] = nothing
+        else
+            error("Unknown eigensolver: $eigensolver (supported: dense, lobpcg)")
+        end
+    end
+
+    occupations, fermi = compute_occupations_kpoints(eigenvalues, weights,
+                                                      n_electrons,
+                                                      system.temperature)
+
+    density = zeros(Float64, basis.fft_size)
+    ekin = 0.0
+    enl = 0.0
+    for ik in 1:n_k
+        k = kpoints[ik]
+        w = k.weight
+        density .+= compute_density_from_orbitals(basis, coefficients[ik],
+                                                   occupations[ik] .* w,
+                                                   k.gmap)
+        nlo_k = (eigensolver == "lobpcg" && nlo_ks !== nothing) ?
+                nlo_ks[ik] : nothing
+        vc = (nlo_k !== nothing) ? zeros(ComplexF64, size(coefficients[ik])) : nothing
+        nlo_k !== nothing && apply_nonlocal!(vc, coefficients[ik], nlo_k)
+        hpsi = (v_nl_ks !== nothing && v_nl_ks[ik] !== nothing) ?
+               v_nl_ks[ik] * coefficients[ik] : nothing
+        for b in eachindex(occupations[ik])
+            f = occupations[ik][b]
+            f == 0.0 && continue
+            c = coefficients[ik][:, b]
+            ekin += w * f * real(dot(c, k.kinetic .* c))
+            if nlo_k !== nothing
+                enl += w * f * real(dot(c, vc[:, b]))
+            elseif hpsi !== nothing
+                enl += w * f * real(dot(c, hpsi[:, b]))
+            end
+        end
+    end
+
+    return (eigenvalues = eigenvalues,
+            coefficients = coefficients,
+            occupations = occupations,
+            kpoints = kpoints,
+            infos = infos,
+            fermi_energy = fermi,
+            kinetic_energy = ekin,
+            nonlocal_energy = enl,
+            density = density)
 end
 
 end # module KohnSham

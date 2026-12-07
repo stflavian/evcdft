@@ -14,9 +14,11 @@ using ..PlaneWave: compute_hartree_potential, compute_hartree_energy, fft_forwar
 using ..XCFunctionals: compute_lda_xc
 using ..PBE: compute_pbe_xc
 using ..Pseudopotentials: build_external_potential!, nonlocal_matrix,
-                           nonlocal_operators, valence_electron_count
+                           nonlocal_operators, valence_electron_count,
+                           nonlocal_operators_kpoint, nonlocal_matrix_kpoint
 using ..Ewald: ion_ion_energy
-using ..KohnSham: solve_kohn_sham, store_states!
+using ..KohnSham: solve_kohn_sham, store_states!, solve_kohn_sham_kpoints,
+                  is_gamma_only
 using ..Execution: backend_key, gpu_hook, configure_threads!
 
 """
@@ -49,6 +51,10 @@ end
 # these).
 const RESOLVED_DEVICE = Ref{String}("cpu")
 const RESOLVED_EIGENSOLVER = Ref{String}("dense")
+
+# Per-k coefficient matrices of the previous SCF iteration, reused as
+# LOBPCG initial guesses on k-point grids. Reset by run_scf!.
+const K_COEFF_CACHE = Ref{Any}(nothing)
 
 # Export the main functions
 export run_scf!, self_consistent_field, initialize_uniform_density
@@ -270,15 +276,25 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     # For jellium the external potential stays zero.
     v_nl = nothing
     nlo = nothing
+    nlo_ks = nothing
+    v_nl_ks = nothing
     n_electrons = system.electrons
     eigensolver = RESOLVED_EIGENSOLVER[]
     if system.atomic_system !== nothing
         pp_func = pp_functional(system)
         build_external_potential!(system; functional=pp_func)
-        if eigensolver == "lobpcg"
-            nlo = nonlocal_operators(system; functional=pp_func)
+        if is_gamma_only(system)
+            if eigensolver == "lobpcg"
+                nlo = nonlocal_operators(system; functional=pp_func)
+            else
+                v_nl = nonlocal_matrix(system; functional=pp_func)
+            end
+        elseif eigensolver == "lobpcg"
+            nlo_ks = [nonlocal_operators_kpoint(system, k; functional=pp_func)
+                      for k in system.kpoints]
         else
-            v_nl = nonlocal_matrix(system; functional=pp_func)
+            v_nl_ks = [nonlocal_matrix_kpoint(system, k; functional=pp_func)
+                       for k in system.kpoints]
         end
         n_electrons = valence_electron_count(system; functional=pp_func)
     end
@@ -296,6 +312,41 @@ function scf_iteration!(system::DFTSystem, params::SCFParameters)
     # ionic pseudopotential once available)
     v_eff = system.potential.hartree .+ system.potential.exchange .+
             system.potential.external
+    
+    if !is_gamma_only(system)
+        # K-point branch: one eigenproblem per k-point, common Fermi
+        # level over the weighted eigenvalue set, density and band
+        # energies accumulated with the zone weights.
+        solution = solve_kohn_sham_kpoints(system, v_eff, system.kpoints;
+                                           v_nl_ks=v_nl_ks, nlo_ks=nlo_ks,
+                                           n_electrons=n_electrons,
+                                           eigensolver=eigensolver,
+                                           coeff_guesses=K_COEFF_CACHE[],
+                                           device=RESOLVED_DEVICE[])
+        K_COEFF_CACHE[] = solution.coefficients
+        
+        # Assemble energy components
+        system.energies.kinetic = solution.kinetic_energy
+        system.energies.hartree = compute_hartree_energy(system.density.data,
+                                                          hartree_potential,
+                                                          volume)
+        system.energies.exchange = xc_energy
+        system.energies.correlation = 0.0
+        n_grid = length(system.density.data)
+        system.energies.external =
+            sum(system.density.data .* system.potential.external) *
+            (volume / n_grid) + solution.nonlocal_energy
+        
+        # Total energy
+        system.energies.total = system.energies.kinetic +
+                                system.energies.hartree +
+                                system.energies.exchange +
+                                system.energies.correlation +
+                                system.energies.external +
+                                system.energies.ion_ion
+        
+        return system.energies.total, solution.density
+    end
     
     # Solve the Kohn-Sham eigenproblem. For the iterative solver the
     # coefficient matrix of the previous iteration is the initial guess.
@@ -360,7 +411,10 @@ function run_scf!(system::DFTSystem, params::SCFParameters)
     end
     RESOLVED_DEVICE[] = device
     RESOLVED_EIGENSOLVER[] = eigensolver
+    K_COEFF_CACHE[] = nothing
     println("Backend: ", backend_key())
+    println("K-points: ", length(system.kpoints),
+            length(system.kpoints) == 1 ? " (Gamma only)" : "")
     
     # Ion-ion (Ewald) energy is static: compute it once. For jellium it
     # stays zero (the uniform background is already part of the model).

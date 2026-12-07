@@ -36,4 +36,5 @@ using EVC_DFT.Units
     include("test_pbe.jl")
     include("test_lobpcg.jl")
     include("test_execution.jl")
+    include("test_kpoints.jl")
 end
