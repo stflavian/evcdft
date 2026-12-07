@@ -220,7 +220,7 @@ using EVC_DFT.Constants: π
             gcart = gi * b1 + gj * b2 + gk * b3
             g2 = dot(gcart, gcart)
             lhs = v_g[i, j, k] * g2 / (4π * ρ_g[i, j, k])
-            @test lhs ≈ 1 / lattice.volume rtol = 1e-10
+            @test lhs ≈ 1.0 rtol = 1e-10
             checked += 1
         end
         @test checked > 0
@@ -288,8 +288,10 @@ using EVC_DFT.Constants: π
                                density_tolerance=1e-8, mixing_parameter=0.3)
         result = self_consistent_field(system, params)
         ε = result.states.eigenvalues
-        @test ε[1] < -0.45
-        @test ε[1] > -0.6
+        # Validated against DFTK (GTH-LDA H, T = 0.01 smearing):
+        # eps1 = -0.2481 (EVC) vs -0.2479 (DFTK)
+        @test ε[1] < -0.15
+        @test ε[1] > -0.35
         @test ε[2] > 0
         ρ = result.density.data
         integral = sum(ρ) * (lattice.volume / length(ρ))

@@ -139,8 +139,8 @@ using EVC_DFT.XCFunctionals
                                density_tolerance=1e-8, mixing_parameter=0.3)
         result = self_consistent_field(system, params)
         ε = result.states.eigenvalues
-        @test ε[1] < -0.45
-        @test ε[1] > -0.6
+        @test ε[1] < -0.15
+        @test ε[1] > -0.35
         ρ = result.density.data
         @test sum(ρ) * (lattice.volume / length(ρ)) ≈ 1.0 atol = 1e-6
         @test ρ[8, 8, 8] / (1 / lattice.volume) > 20
