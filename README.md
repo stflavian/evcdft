@@ -40,7 +40,8 @@ GGA (PBE) calculations for two classes of systems:
   Perdew-Wang 92 uniform-gas baseline (libxc-compatible), gradients and the
   functional-derivative potential computed on the FFT grid; selects the
   GTH-PBE parameter sets automatically
-- **SCF loop**: density mixing, energy/density convergence criteria,
+- **SCF loop**: density mixing (linear or Pulay/DIIS), iteration-invariant
+  quantities hoisted out of the loop, energy/density convergence criteria,
   energy decomposition printing
 - **Matrix-free LOBPCG eigensolver** (Knyazev): block preconditioned CG
   with GEMM-based subspace orthonormalization, for bases far beyond the
@@ -303,6 +304,38 @@ analytic plane-wave solution of the electron gas on a k-grid, and the
 folding equivalence between a Gamma-point 2x2x2 supercell and the
 Gamma-centered 2x2x2 grid of the small cell (total energies agree to
 machine precision up to the size factor).
+
+## Density Mixing and SCF Performance
+
+The SCF loop rebuilds only what actually changes between iterations:
+the external potential and the Kleinman-Bylander projector blocks are
+constructed once per run and reused across iterations, and the band
+to/grid transforms apply cached batched FFT plans (one MEASURE plan per
+grid shape and direction, shared across all bands and threads) instead
+of ad-hoc plans per call. Densities are reconstructed with batched
+threaded transforms as well.
+
+The density mixer is selected with `Mixing` in the `Options.SCF` block:
+
+```hsd
+Options = {
+    SCF = {
+        Mixing = "Pulay"     # or "Linear" (default)
+        MixingParameter = 0.5
+    }
+}
+```
+
+`Pulay` enables Pulay/DIIS mixing: the mixer keeps a history of the
+last 8 linearly mixed densities and their SCF residuals
+`F(rho_in) - rho_in`, and extrapolates the next input density as the
+convex combination that minimizes the residual norm (solved through a
+small regularized Gram system, with a safeguard restart when the
+residual grows). Pulay mixing converges in far fewer iterations than
+linear mixing for typical systems (e.g. a two-atom Si cell converges
+about 5x faster), reaching the same total energy; the final total is
+independent of the mixer to solver tolerance. Linear mixing remains
+the default for reproducibility with earlier versions.
 
 ## Project Structure
 

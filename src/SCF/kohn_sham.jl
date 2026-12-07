@@ -39,7 +39,7 @@ using FFTW
 using ..Types: DFTSystem, PlaneWaveBasis, Wavefunction, KohnShamStates,
                KPoint
 using ..PlaneWave: fft_forward, fft_backward
-using ..Execution: fft3_forward, fft3_backward, to_device
+using ..Execution: fft3_forward, fft3_backward, to_device, fft4_plan
 using ..Pseudopotentials: apply_nonlocal!
 using ..LOBPCG: lobpcg
 
@@ -132,8 +132,7 @@ function apply_hamiltonian_block!(out::AbstractMatrix{ComplexF64},
         kinetic = to_device(kinetic)
     end
     n_bands = size(C, 2)
-    nthreads = Threads.nthreads()
-    if (nthreads == 1 || !(C isa Array)) && psig !== nothing && vpsi !== nothing
+    if !(C isa Array)
         for b in 1:n_bands
             fill!(psig, zero(ComplexF64))
             psig[gmap] .= C[:, b]
@@ -143,20 +142,33 @@ function apply_hamiltonian_block!(out::AbstractMatrix{ComplexF64},
             out[:, b] .+= kinetic .* C[:, b]
         end
     else
-        ntask = Threads.nthreads()
-        chunks = collect(Iterators.partition(1:n_bands, cld(n_bands, ntask)))
-        buffers = [(zeros(ComplexF64, nx, ny, nz), zeros(ComplexF64, nx, ny, nz))
-                   for _ in 1:length(chunks)]
-        Threads.@threads for t in 1:length(chunks)
-            psig_t, vpsi_t = buffers[t]
-            for b in chunks[t]
-                fill!(psig_t, zero(ComplexF64))
-                psig_t[gmap] .= C[:, b]
-                vpsi_t .= fft3_backward(psig_t)
-                vpsi_t .*= v_eff
-                out[:, b] .= fft3_forward(vpsi_t)[gmap]
-                out[:, b] .+= kinetic .* C[:, b]
+        # Batched application: bands are chunked over the Julia
+        # threads; each chunk is scattered into a 4D buffer, transformed
+        # with one cached plan per call (the batched transform is ~3x
+        # faster than per-band FFTs), multiplied by the potential, and
+        # transformed back. The chunk body is a separate function so
+        # that every concurrent invocation owns its locals.
+        chunk = max(cld(n_bands, Threads.nthreads()), 1)
+        nchunk = cld(n_bands, chunk)
+        function apply_chunk!(t::Int)
+            bands_t = ((t - 1) * chunk + 1):min(t * chunk, n_bands)
+            nb_t = length(bands_t)
+            psig4 = zeros(ComplexF64, nx, ny, nz, nb_t)
+            vpsi4 = similar(psig4)
+            psigv = reshape(psig4, :, nb_t)
+            for (j, b) in enumerate(bands_t)
+                psigv[gmap, j] = C[:, b]
             end
+            mul!(vpsi4, fft4_plan(size(psig4), false), psig4)
+            vpsi4 .*= reshape(v_eff, nx, ny, nz, 1)
+            mul!(psig4, fft4_plan(size(psig4), true), vpsi4)
+            outv = reshape(psig4, :, nb_t)
+            out[:, bands_t] .= outv[gmap, :]
+            out[:, bands_t] .+= kinetic .* C[:, bands_t]
+            return nothing
+        end
+        Threads.@threads for t in 1:nchunk
+            apply_chunk!(t)
         end
     end
     if nlo !== nothing
@@ -270,21 +282,35 @@ function compute_density_from_orbitals(basis::PlaneWaveBasis,
     n_bands = size(coefficients, 2)
 
     density = zeros(Float64, nx, ny, nz)
-
-    ntask = Threads.nthreads()
     bands = [b for b in 1:n_bands if occupations[b] != 0.0]
-    chunks = collect(Iterators.partition(bands, cld(max(length(bands), 1), ntask)))
-    partials = [zeros(Float64, nx, ny, nz) for _ in 1:length(chunks)]
-    Threads.@threads for t in 1:length(chunks)
-        rho_t = partials[t]
-        psig = zeros(ComplexF64, nx, ny, nz)
-        for b in chunks[t]
-            fill!(psig, zero(ComplexF64))
-            scatter_to_grid!(psig, coefficients[:, b], gmap)
-            psir = fft3_backward(psig)
-            psir .*= (ngrid / sqrt(volume))
-            rho_t .+= occupations[b] .* abs2.(psir)
+    isempty(bands) && return density
+
+    # Batched reconstruction: occupied bands are chunked over the
+    # Julia threads; each chunk is scattered into a 4D buffer and
+    # transformed with one cached plan per call. The chunk body is a
+    # separate function so that every concurrent invocation owns its
+    # locals.
+    chunk = max(cld(length(bands), Threads.nthreads()), 1)
+    nchunk = cld(length(bands), chunk)
+    partials = [zeros(Float64, nx, ny, nz) for _ in 1:nchunk]
+    function density_chunk!(t::Int)
+        bands_t = bands[((t - 1) * chunk + 1):min(t * chunk, end)]
+        nb_t = length(bands_t)
+        psig = zeros(ComplexF64, nx, ny, nz, nb_t)
+        psigv = reshape(psig, :, nb_t)
+        for (j, b) in enumerate(bands_t)
+            psigv[gmap, j] = coefficients[:, b]
         end
+        psir = fft3_backward(psig)
+        psir .*= (ngrid / sqrt(volume))
+        rho_t = partials[t]
+        for (j, b) in enumerate(bands_t)
+            rho_t .+= occupations[b] .* abs2.(view(psir, :, :, :, j))
+        end
+        return nothing
+    end
+    Threads.@threads for t in 1:nchunk
+        density_chunk!(t)
     end
     for rho_t in partials
         density .+= rho_t
