@@ -13,6 +13,7 @@ export AtomicSpecies, Atom, AtomicSystem
 export Wavefunction, KohnShamStates
 export UniformElectronGas
 export PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal
+export KPoint
 export KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem
 export cartesian_to_fractional, fractional_to_cartesian
 export total_nuclear_charge, total_electrons
@@ -290,6 +291,68 @@ struct PlaneWaveBasis <: AbstractBasis
 end
 
 """
+    A single k-point with its own plane-wave set.
+
+    The coordinate is fractional in the reciprocal basis (k_cart =
+    c1*b1 + c2*b2 + c3*b3, in Bohr^-1) and carries a Brillouin-zone
+    weight (the weights of a grid sum to 1). The plane-wave set at k
+    contains all FFT-grid G vectors with |G+k|^2/2 <= cutoff, stored as
+    integer triples, grid slot indices (the same mod1 mapping as
+    build_g_index_map), and kinetic energies |G+k|^2/2. At the Gamma
+    point the set is identical to the Gamma basis of PlaneWaveBasis,
+    in the same order.
+
+    Fields:
+    - coordinate: Fractional k coordinates (reciprocal basis)
+    - weight: Brillouin-zone weight (grid points sum to 1)
+    - g_indices: Integer G triples of the plane-wave set at k
+    - gmap: Grid slot index of each G vector
+    - kinetic: Kinetic energy |G+k|^2/2 of each plane wave (Hartree)
+    - n_g: Number of plane waves at k
+"""
+struct KPoint
+    coordinate::Vector{Float64}
+    weight::Float64
+    g_indices::Vector{Vector{Int}}
+    gmap::Vector{Int}
+    kinetic::Vector{Float64}
+    n_g::Int
+    
+    function KPoint(coordinate::Vector{Float64}, weight::Float64,
+                    lattice::Lattice, cutoff::Float64,
+                    fft_size::Tuple{Int, Int, Int})
+        length(coordinate) == 3 ||
+            error("K-point coordinate must have 3 components")
+        weight > 0 || error("K-point weight must be positive")
+        kcart = coordinate[1] * lattice.b1 + coordinate[2] * lattice.b2 +
+                coordinate[3] * lattice.b3
+        fx = fft_frequencies(fft_size[1])
+        fy = fft_frequencies(fft_size[2])
+        fz = fft_frequencies(fft_size[3])
+        li = LinearIndices(fft_size)
+        g_indices = Vector{Vector{Int}}()
+        gmap = Vector{Int}()
+        kinetic = Vector{Float64}()
+        for i in fx
+            for j in fy
+                for k in fz
+                    gcart = i * lattice.b1 + j * lattice.b2 + k * lattice.b3 .+ kcart
+                    g2 = dot(gcart, gcart)
+                    if g2 / 2 <= cutoff
+                        push!(g_indices, [i, j, k])
+                        push!(gmap, li[mod1(i, fft_size[1]),
+                                      mod1(j, fft_size[2]),
+                                      mod1(k, fft_size[3])])
+                        push!(kinetic, g2 / 2)
+                    end
+                end
+            end
+        end
+        new(coordinate, weight, g_indices, gmap, kinetic, length(g_indices))
+    end
+end
+
+"""
     Represents electron density in real space.
     
     Fields:
@@ -451,22 +514,28 @@ struct DFTSystem <: AbstractSystem
     temperature::Float64
     smearing_type::String
     xc_functional::String
+    kpoints::Vector{KPoint}
     
     function DFTSystem(lattice::Lattice, basis::AbstractBasis, electrons::Int;
-                      xc_functional::String="LDA-PZ")
+                      temperature::Float64=0.0, smearing_type::String="none",
+                      xc_functional::String="LDA-PZ",
+                      kpoints::Vector{KPoint}=KPoint[KPoint(zeros(3), 1.0,
+                          lattice, Float64(basis.cutoff), basis.fft_size)])
         grid_size = basis.fft_size
         density = ElectronDensity(grid_size)
         density_recip = ElectronDensityReciprocal(grid_size)
         potential = KohnShamPotential(grid_size)
         energies = EnergyComponents()
         new(lattice, basis, electrons, density, density_recip, potential, energies,
-            nothing, nothing, 0.0, "none", xc_functional)
+            nothing, nothing, temperature, smearing_type, xc_functional, kpoints)
     end
     
     function DFTSystem(lattice::Lattice, basis::AbstractBasis, atomic_system::AtomicSystem;
                       n_bands::Int=atomic_system.n_valence_electrons ÷ 2 + 5,
                       temperature::Float64=0.0, smearing_type::String="none",
-                      xc_functional::String="LDA-PZ")
+                      xc_functional::String="LDA-PZ",
+                      kpoints::Vector{KPoint}=KPoint[KPoint(zeros(3), 1.0,
+                          lattice, Float64(basis.cutoff), basis.fft_size)])
         electrons = atomic_system.n_valence_electrons
         grid_size = basis.fft_size
         density = ElectronDensity(grid_size)
@@ -475,7 +544,8 @@ struct DFTSystem <: AbstractSystem
         energies = EnergyComponents()
         states = KohnShamStates(n_bands)
         new(lattice, basis, electrons, density, density_recip, potential, energies,
-            atomic_system, states, temperature, smearing_type, xc_functional)
+            atomic_system, states, temperature, smearing_type, xc_functional,
+            kpoints)
     end
 end
 

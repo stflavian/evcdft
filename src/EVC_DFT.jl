@@ -15,6 +15,7 @@ include("Core/execution.jl")
 
 # Include basis modules
 include("Basis/plane_wave.jl")
+include("Basis/kpoints.jl")
 
 # Include potential modules
 include("Potential/xc_functionals.jl")
@@ -176,6 +177,7 @@ using .Types
 using .Execution
 using .Types: Lattice, SimpleCubic, FCC, UniformElectronGas, PlaneWaveBasis, ElectronDensity, ElectronDensityReciprocal, KohnShamPotential, EnergyComponents, SCFParameters, DFTSystem, AtomicSpecies, Atom, AtomicSystem, Wavefunction, KohnShamStates
 using .PlaneWave
+using .KPoints
 using .XCFunctionals
 using .PBE
 using .Pseudopotentials
@@ -191,6 +193,7 @@ export Lattice, SimpleCubic, FCC
 export UniformElectronGas
 
 export PlaneWaveBasis
+export KPoint, gamma_kpoint, monkhorst_pack, kpoint_grid, is_gamma
 
 export ElectronDensity, ElectronDensityReciprocal
 

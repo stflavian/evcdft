@@ -12,6 +12,7 @@ using ..HSDParser: HSDNode, parse_hsd_file, parse_hsd_string, get_node, get_valu
 using ..SelfConsistent: self_consistent_field
 using ..EVC_DFT: create_uniform_electron_gas, jellium_total_energy
 using ..Execution: backend_key
+using ..KPoints: kpoint_grid
 using ..Constants
 using ..Units
 
@@ -322,6 +323,19 @@ function extract_options(options_node::HSDNode)::Dict{String, Any}
             else
                 config[key] = value
             end
+        elseif key == "KPointsGrid"
+            # KPointsGrid can be a single division (isotropic) or a
+            # (n1, n2, n3) tuple
+            value = get_value(child)
+            if value isa Integer
+                config[key] = (Int(value), Int(value), Int(value))
+            elseif value isa Vector
+                length(value) == 3 ||
+                    error("KPointsGrid must have 3 divisions")
+                config[key] = Tuple(Int.(value))
+            else
+                error("KPointsGrid must be an integer or a 3-tuple")
+            end
         elseif key == "EnergyCutoff"
             config[key] = get_value(child)
         else
@@ -489,6 +503,25 @@ function build_atomic_system(config::InputConfig)::AtomicSystem
 end
 
 """
+    Attach the k-point grid requested in the Options block to a system.
+
+    Replaces the default Gamma-only sample in place when the input
+    specifies KPointsGrid; the KPointsMode option selects the placement
+    ("MP", the Monkhorst-Pack default, or "Gamma", Gamma-centered).
+    Returns the system unchanged otherwise.
+"""
+function attach_kpoint_grid!(config::InputConfig, system::DFTSystem)
+    if haskey(config.options, "KPointsGrid")
+        grid = config.options["KPointsGrid"]
+        mode = get(config.options, "KPointsMode", "MP")
+        kpts = kpoint_grid(grid, system.basis, mode)
+        empty!(system.kpoints)
+        append!(system.kpoints, kpts)
+    end
+    return system
+end
+
+"""
     Build a DFTSystem from input configuration.
     
     Args:
@@ -506,8 +539,9 @@ function build_system(config::InputConfig)::DFTSystem
         cutoff = config.options["EnergyCutoff"]
         fft_size = config.options["FFTGrid"]
         
-        return create_uniform_electron_gas(lattice.a1[1], n_electrons, cutoff,
-                                           fft_size; xc_functional=xc_functional)
+        system = create_uniform_electron_gas(lattice.a1[1], n_electrons, cutoff,
+                                             fft_size; xc_functional=xc_functional)
+        return attach_kpoint_grid!(config, system)
     # For atomic systems
     elseif haskey(config.geometry, "TypeNames") && haskey(config.geometry, "TypesAndCoordinates")
         atomic_system = build_atomic_system(config)
@@ -519,8 +553,9 @@ function build_system(config::InputConfig)::DFTSystem
         basis = PlaneWaveBasis(lattice, cutoff, fft_size)
         
         # Create DFT system with atomic system
-        return DFTSystem(lattice, basis, atomic_system;
-                        xc_functional=xc_functional)
+        system = DFTSystem(lattice, basis, atomic_system;
+                           xc_functional=xc_functional)
+        return attach_kpoint_grid!(config, system)
     else
         error("Geometry must contain ElectronGas or (TypeNames and TypesAndCoordinates)")
     end
@@ -619,6 +654,8 @@ function run_from_input(filename::String)::DFTSystem
     println("Energy cutoff:              $(system.basis.cutoff) Ha")
     println("FFT grid:                   $(system.basis.fft_size)")
     println("Number of G-vectors:        $(system.basis.n_g)")
+    println("K-points:                   $(length(system.kpoints))",
+            length(system.kpoints) == 1 ? " (Gamma only)" : "")
     println()
     
     # Print SCF parameters
